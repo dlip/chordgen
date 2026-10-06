@@ -16,3 +16,13 @@ devenv.local.yaml
 
 # pre-commit
 .pre-commit-config.yaml
+
+# Agent-added source and documentation
+!/docs/commands/analyze.md
+!/docs/commands/check.md
+!/docs/commands/difficult.md
+!/src/chordgen/analysis.py
+!/src/chordgen/check.py
+!/tests/test_analysis.py
+!/tests/test_check.py
+!/tests/test_difficult.py

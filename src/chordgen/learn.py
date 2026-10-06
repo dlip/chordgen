@@ -27,10 +27,12 @@ from chordgen.srs import (
     load_progress,
     make_scheduler,
     record_review,
+    reconcile_mappings,
     save_progress,
     slow_threshold_wpm,
 )
 from chordgen.keyboard_view import render_keyboard
+from chordgen.chord import build_repertoire, mapping_fingerprints
 
 
 # ---------------------------------------------------------------------------
@@ -90,12 +92,13 @@ def build_chords_map(chords: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     Contractions (``'s``, ``n't``, ...) are output appendages, not
     standalone words — typing them on their own would backspace into
     nothing. They're excluded so learn mode never surfaces them.
-    Words with no chord assigned are also dropped.
+    Assigned alt forms have their own entries, with base and modifier slot.
+    Forms without either a primary or a usable alt mapping are dropped.
     """
     return {
-        c["word"]: c
-        for c in chords
-        if c["chord"] and c.get("category") != "contraction"
+        m.word: {"word": m.word, "chord": m.chord, "frequency": m.frequency,
+                 "base": m.base, "slot": m.slot}
+        for m in build_repertoire(chords).values()
     }
 
 
@@ -126,15 +129,22 @@ class LearnApp(App):
         keyboard_kind: str = "standard",
         initial_theme: str | None = None,
         on_theme_change: Any = None,
+        recall: bool = False,
     ) -> None:
         super().__init__()
         self.chords_map = build_chords_map(chords)
         self.config = config
+        self.recall = recall
+        self.speed_mode = "recall" if recall else "throughput"
         self.keyboard_layout = keyboard_layout
         self.keyboard_kind = keyboard_kind
         self._initial_theme = initial_theme
         self._on_theme_change = on_theme_change
+        self.fingerprints = mapping_fingerprints(
+            build_repertoire(chords), keyboard_kind, keyboard_layout,
+        )
         self.progress: ProgressFile = load_progress()
+        reconcile_mappings(self.progress, self.fingerprints)
         self.scheduler: Scheduler = make_scheduler(
             learning_steps=config.learning_steps,
             relearn_steps=config.relearn_steps,
@@ -145,7 +155,9 @@ class LearnApp(App):
         self.letter_index = 0
         self.flashing = False
         self.current_word_had_error = False
-        self.word_first_keystroke_time: float | None = None
+        self.word_started_at: float | None = None
+        self.word_was_assisted = False
+        self._flash_timer = None
         self.word_had_flash = False
 
         # Session counters (session WPM is no longer surfaced — the
@@ -196,31 +208,47 @@ class LearnApp(App):
         the day's ``new_words_per_day`` and ``reviews_per_day`` budgets.
 
         Priority order:
-        1. Overdue (FSRS due_date <= now), sorted by retrievability ascending.
+        1. In-flight Learning/Relearning cards, uncapped by daily quotas.
+        2. Overdue (FSRS due_date <= now), sorted by retrievability ascending.
            Capped by remaining review budget.
-        2. Slow (per-word EWMA below the slow threshold), sorted ascending.
+        3. Slow (per-word EWMA below the slow threshold), sorted ascending.
            Capped by remaining review budget.
-        3. New (no FSRS state yet), sorted by frequency descending.
+        4. New (no FSRS state yet), sorted by frequency descending.
            Capped by remaining new budget.
         """
         if n <= 0:
             return []
 
-        new_left, review_left = self._daily_budget()
-        if new_left <= 0 and review_left <= 0:
-            return []
-
         excluded = set(self.words_to_practice) | self.graduated_this_session
         now = datetime.now(timezone.utc)
         today = now.date().isoformat()
+        words_state = self.progress.get("words", {})
+
+        # Cards interrupted during Learning/Relearning stay in flight across
+        # sessions. They were already charged to a daily quota when first
+        # seen, so resume them before applying today's remaining budgets or
+        # same-day bury rules.
+        in_flight_words: list[str] = []
+        for word, entry in words_state.items():
+            if word not in self.chords_map or word in excluded:
+                continue
+            card = Card.from_dict(entry["card"])
+            if card.state in (State.Learning, State.Relearning):
+                in_flight_words.append(word)
+        if len(in_flight_words) >= n:
+            return in_flight_words[:n]
+
+        excluded |= set(in_flight_words)
+        new_left, review_left = self._daily_budget()
+        if new_left <= 0 and review_left <= 0:
+            return in_flight_words
 
         threshold = slow_threshold_wpm(
             self.progress,
             self.config.slow_wpm_fraction,
             self.config.slow_min_samples,
+            speed_mode=self.speed_mode,
         )
-
-        words_state = self.progress.get("words", {})
 
         # Bucket 1: overdue (review). Words already reviewed today
         # are buried until tomorrow even if FSRS schedules them
@@ -256,7 +284,7 @@ class LearnApp(App):
                     continue
                 if entry.get("last_seen_date") == today:
                     continue
-                ewma = entry.get("wpm_ewma")
+                ewma = entry.get("recall_wpm_ewma" if self.recall else "wpm_ewma")
                 if ewma is not None and ewma < threshold:
                     slow.append((ewma, word))
             slow.sort(key=lambda t: t[0])
@@ -275,11 +303,16 @@ class LearnApp(App):
                 w = chord["word"]
                 if w in already or w in words_state:
                     continue
+                if chord.get("slot"):
+                    base = chord["base"]
+                    base_card = get_card(self.progress, base, self.fingerprints.get(base))
+                    if base_card is None or base_card.state != State.Review:
+                        continue
                 new_words.append(w)
                 if len(new_words) >= new_left:
                     break
 
-        return (overdue_words + slow_words + new_words)[:n]
+        return (in_flight_words + overdue_words + slow_words + new_words)[:n]
 
     def _queue_state_counts(self) -> tuple[int, int, int]:
         """Anki-style breakdown of the on-screen queue:
@@ -329,16 +362,22 @@ class LearnApp(App):
         self.exit()
 
     def reset_session(self) -> None:
+        if self._flash_timer is not None:
+            self._flash_timer.stop()
+            self._flash_timer = None
+        self.words_to_practice = []
         self.letter_index = 0
         self.flashing = False
         self.current_word_had_error = False
-        self.word_first_keystroke_time = None
+        self.word_started_at = None
+        self.word_was_assisted = False
         self.word_had_flash = False
         self.session_chars_typed = 0
         self.session_start_time = None
         self.first_word_committed = False
         self.graduated_this_session = set()
         self.progress = load_progress()
+        reconcile_mappings(self.progress, self.fingerprints)
         self.words_to_practice = self._initial_word_list()
         self.update_word_display()
 
@@ -373,11 +412,8 @@ class LearnApp(App):
         if self.letter_index < len(current):
             expected = current[self.letter_index]
             if key == expected:
-                now = time.time()
                 if self.session_start_time is None:
-                    self.session_start_time = now
-                if self.word_first_keystroke_time is None:
-                    self.word_first_keystroke_time = now
+                    self.session_start_time = time.monotonic()
                 self.letter_index += 1
                 self.session_chars_typed += 1
                 self.update_word_display()
@@ -397,7 +433,9 @@ class LearnApp(App):
         self.word_had_flash = True
         self.flashing = True
         self.update_word_display()
-        self.set_timer(0.5, self.clear_flash)
+        if self._flash_timer is not None:
+            self._flash_timer.stop()
+        self._flash_timer = self.set_timer(0.5, self.clear_flash)
 
     def clear_flash(self) -> None:
         self.flashing = False
@@ -410,27 +448,23 @@ class LearnApp(App):
     def complete_current_word(self) -> None:
         word = self.words_to_practice[0]
         had_error = self.current_word_had_error
-        commit_time = time.time()
+        commit_time = time.monotonic()
 
-        # Per-word WPM is excluded for the very first committed word
-        # (the session clock starts on its first keystroke, so its
-        # elapsed is biased low) and any word whose attempt was
-        # interrupted by a 0.5s flash.
+        # Activation-to-commit includes hesitation before any macro arrives.
+        # Previewed flow is throughput; only hidden, unassisted prompts
+        # contribute to the isolated recall history.
+        elapsed = (commit_time - self.word_started_at
+                   if self.word_started_at is not None else None)
         word_wpm: float | None = None
-        if (
-            self.first_word_committed
-            and not had_error
-            and not self.word_had_flash
-            and self.word_first_keystroke_time is not None
-        ):
-            word_wpm = compute_word_wpm(
-                commit_time - self.word_first_keystroke_time, len(word)
-            )
+        if (not had_error and not self.word_had_flash and elapsed is not None
+                and not (self.recall and self.word_was_assisted)):
+            word_wpm = compute_word_wpm(elapsed, len(word))
 
         threshold = slow_threshold_wpm(
             self.progress,
             self.config.slow_wpm_fraction,
             self.config.slow_min_samples,
+            speed_mode=self.speed_mode,
         )
         rating = decide_rating(had_error, word_wpm, threshold)
 
@@ -441,6 +475,9 @@ class LearnApp(App):
             rating,
             word_wpm,
             now=datetime.now(timezone.utc),
+            speed_mode=self.speed_mode,
+            elapsed_seconds=elapsed,
+            fingerprint=self.fingerprints[word],
         )
         # Persist after every commit so daily counters and FSRS state
         # survive an unexpected quit. Anki behaves the same way.
@@ -469,9 +506,14 @@ class LearnApp(App):
 
         self.letter_index = 0
         self.current_word_had_error = False
-        self.word_first_keystroke_time = None
+        self.word_started_at = None
+        self.word_was_assisted = False
         self.word_had_flash = False
         self.first_word_committed = True
+        self.flashing = False
+        if self._flash_timer is not None:
+            self._flash_timer.stop()
+            self._flash_timer = None
 
         self.update_word_display()
 
@@ -514,18 +556,21 @@ class LearnApp(App):
                 )
             return
 
+        visible_words = self.words_to_practice[:1] if self.recall else self.words_to_practice
         chord_strings = [
             self.chord_for_word(word, is_current=(i == 0))
-            for i, word in enumerate(self.words_to_practice)
+            for i, word in enumerate(visible_words)
         ]
+        if chord_strings[0]:
+            self.word_was_assisted = True
 
         col_widths = [
             max(len(word), len(chord_strings[i]))
-            for i, word in enumerate(self.words_to_practice)
+            for i, word in enumerate(visible_words)
         ]
 
         line = Text()
-        for i, word in enumerate(self.words_to_practice):
+        for i, word in enumerate(visible_words):
             if i > 0:
                 line.append(" ")
 
@@ -574,7 +619,7 @@ class LearnApp(App):
         # the total width of the trailing words (including their
         # separator spaces); see the geometry in the drill renderer
         # for the derivation.
-        trailing_width = sum(col_widths[1:]) + max(0, len(self.words_to_practice) - 1)
+        trailing_width = sum(col_widths[1:]) + max(0, len(visible_words) - 1)
         pad = " " * trailing_width
 
         padded_line = Text()
@@ -591,6 +636,9 @@ class LearnApp(App):
         rendered.append_text(padded_line)
         rendered.append("\n")
         rendered.append_text(padded_chord_line)
+        current_mapping = self.chords_map[self.words_to_practice[0]]
+        if chord_strings[0] and current_mapping.get("slot"):
+            rendered.append(f"\n{current_mapping['base']} + alt{current_mapping['slot']}", style="cyan")
 
         # ASCII keyboard view. Highlight the chord keys only when the
         # current word's chord is actually being shown above (i.e.
@@ -599,15 +647,18 @@ class LearnApp(App):
             highlights: set[str] = set()
             current_chord = chord_strings[0] if chord_strings else ""
             if current_chord:
-                highlights = set(current_chord)
+                highlights = set(current_mapping["chord"])
             kb = render_keyboard(
-                self.keyboard_layout, highlights, kind=self.keyboard_kind
+                self.keyboard_layout, highlights, kind=self.keyboard_kind,
+                alt_slot=current_mapping.get("slot", 0) if current_chord else 0,
             )
             if kb.plain:
                 rendered.append("\n\n")
                 rendered.append_text(kb)
 
         widget.update(rendered)
+        if self.word_started_at is None:
+            self.word_started_at = time.monotonic()
 
     def chord_for_word(self, word: str, is_current: bool) -> str:
         chord_row = self.chords_map.get(word)
@@ -649,4 +700,5 @@ class LearnApp(App):
 
         if mastered and not (is_current and self.current_word_had_error):
             return ""
-        return chord
+        slot = chord_row.get("slot", 0)
+        return chord + (str(slot) if slot else "")

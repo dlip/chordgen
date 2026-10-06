@@ -30,6 +30,17 @@ Supported formats:
   when you've mistyped a learned word, rendered as `<chord><slot>`
   (e.g. `au` for the base, `au1` for `alt1`) directly beneath the
   word in the text block — same reveal-on-stumble UX as drill mode.
+- A typing mistake on a learned chord resets the current word to its first
+  character by default. Unlearned words continue from the character where
+  the mistake occurred. Set `book.reset_word_on_mistake` to `false` to use
+  that behavior for learned words too.
+- Punctuation attached to a word (`'Are`, `you?`) is not part of the chord,
+  so it is rendered plain rather than highlighted, and mistyping it neither
+  reveals the chord nor resets the word. A reset returns you to the first
+  letter of the word itself, leaving any leading punctuation typed. Because
+  a chord emits a trailing space, that space is ignored when it arrives
+  where trailing punctuation is expected: type the punctuation, then space,
+  to advance.
 - Bottom: your keyboard layout. When you mistype a learned word
   the chord keys are highlighted on the keyboard, and an
   `alt1 alt2 alt3` indicator below the keyboard highlights the
@@ -38,9 +49,10 @@ Supported formats:
 ## Alt chords
 
 Alt-slot inflections from `chords.csv` (`alt1` / `alt2` / `alt3`)
-inherit their base row's mastery, so an `alt1` form like `cars` is
-highlighted in the prose alongside its graduated base `car`. When
-you mistype an alt form, the chord shown beneath the word is
+are highlighted only once their own FSRS card has graduated on the current
+mapping. Knowing `car` no longer marks `cars` learned automatically; learn
+mode introduces and reviews each form independently. When you mistype a
+learned alt form, the chord shown beneath the word is
 suffixed with the slot digit (e.g. `ca1` for an `alt1`) and the
 alt indicator below the keyboard highlights the firmware modifier
 you need to combine with the base chord.
@@ -86,6 +98,7 @@ Book mode reads a small block of `config.yaml`:
 
 ```yaml
 book:
+  reset_word_on_mistake: true # Restart learned chord words after a mistake
   wpm_window_seconds: 30      # Sliding window for the running WPM
   max_width: 80               # Max width (chars) of the rendered text block
   always_show_chords: false   # Render chords beneath every learned word, not just on a stumble

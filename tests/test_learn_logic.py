@@ -94,3 +94,205 @@ def test_build_chords_map_excludes_contractions():
         {"word": "unchorded", "chord": "", "category": "noun"},
     ]
     assert set(build_chords_map(chords).keys()) == {"the", "o'clock"}
+
+
+def test_learning_card_resumes_after_restart_with_exhausted_quota(
+    tmp_path, monkeypatch
+):
+    from chordgen import srs
+    from chordgen.config import LearnOptions
+    from chordgen.learn import LearnApp
+
+    monkeypatch.setattr(srs, "PROGRESS_FILE", tmp_path / "progress.json")
+    chords = [{"word": "hello", "chord": "hl", "frequency": "6"}]
+    options = LearnOptions(
+        show_words=1,
+        learning_steps=3,
+        new_words_per_day=1,
+        reviews_per_day=0,
+    )
+    first = LearnApp(chords, options)
+    card = srs.record_review(
+        first.progress,
+        first.scheduler,
+        "hello",
+        Rating.Good,
+        None,
+        fingerprint=first.fingerprints["hello"],
+    )
+    assert card.state == srs.State.Learning
+    srs.save_progress(first.progress)
+
+    resumed = LearnApp(chords, options)
+
+    assert resumed.progress["daily"]["new_count"] == 1
+    assert resumed.words_to_practice == ["hello"]
+
+
+def test_relearning_card_resumes_after_restart_with_exhausted_quota(
+    tmp_path, monkeypatch
+):
+    from datetime import datetime, timedelta, timezone
+
+    from chordgen import srs
+    from chordgen.config import LearnOptions
+    from chordgen.learn import LearnApp
+
+    monkeypatch.setattr(srs, "PROGRESS_FILE", tmp_path / "progress.json")
+    chords = [{"word": "hello", "chord": "hl", "frequency": "6"}]
+    options = LearnOptions(
+        show_words=1,
+        learning_steps=1,
+        relearn_steps=2,
+        new_words_per_day=0,
+        reviews_per_day=0,
+    )
+    first = LearnApp(chords, options)
+    fingerprint = first.fingerprints["hello"]
+    yesterday = datetime.now(timezone.utc) - timedelta(days=1)
+    graduated = srs.record_review(
+        first.progress,
+        first.scheduler,
+        "hello",
+        Rating.Good,
+        None,
+        now=yesterday,
+        fingerprint=fingerprint,
+    )
+    assert graduated.state == srs.State.Review
+    relearning = srs.record_review(
+        first.progress,
+        first.scheduler,
+        "hello",
+        Rating.Again,
+        None,
+        now=datetime.now(timezone.utc),
+        fingerprint=fingerprint,
+    )
+    assert relearning.state == srs.State.Relearning
+    srs.save_progress(first.progress)
+
+    resumed = LearnApp(chords, options)
+
+    assert resumed.words_to_practice == ["hello"]
+
+
+@pytest.mark.parametrize("recall", [False, True])
+def test_activation_timing_includes_delay_before_macro(tmp_path, monkeypatch, recall):
+    import asyncio
+    from types import SimpleNamespace
+    from chordgen import learn, srs
+    from chordgen.config import LearnOptions
+
+    monkeypatch.setattr(srs, "PROGRESS_FILE", tmp_path / "progress.json")
+    clock = SimpleNamespace(now=10.0)
+    monkeypatch.setattr(learn, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    app = learn.LearnApp([
+        {"word": "hello", "chord": "hl", "frequency": "6"},
+        {"word": "world", "chord": "wd", "frequency": "5"},
+    ], LearnOptions(show_words=2, learning_steps=1), recall=recall)
+    # Force unassisted prompts without modifying FSRS selection policy.
+    monkeypatch.setattr(app, "chord_for_word", lambda *a, **kw: "")
+
+    async def exercise():
+        async with app.run_test() as pilot:
+            display = str(app.query_one(learn.WordDisplay).render())
+            assert ("world" not in display) == recall
+            assert app.word_started_at == 10.0
+            clock.now = 12.0
+            app.update_word_display()
+            assert app.word_started_at == 10.0
+            await pilot.press(*"hello", "space")
+            entry = app.progress["words"]["hello"]
+            key = "recall_wpm_ewma" if recall else "wpm_ewma"
+            assert entry[key] == pytest.approx(36.0)
+            if recall:
+                assert entry["recall_seconds"] == [2.0]
+            assert app.word_started_at == 12.0
+            clock.now = 15.0
+            await pilot.press(*"world", "space")
+            assert app.progress["words"]["world"][key] == pytest.approx(24.0)
+
+    asyncio.run(exercise())
+
+
+def test_alt_learning_waits_for_base_and_tracks_own_reviews(tmp_path, monkeypatch):
+    import asyncio
+    from chordgen import learn, srs
+    from chordgen.config import LearnOptions
+
+    monkeypatch.setattr(srs, "PROGRESS_FILE", tmp_path / "progress.json")
+    app = learn.LearnApp([
+        {"word": "look", "chord": "lk", "frequency": "4", "alt1": "looks", "alt2": "looked"},
+        {"word": "looks", "chord": "", "frequency": "7"},
+    ], LearnOptions(show_words=2, learning_steps=1, new_words_per_day=3),
+        keyboard_layout=[list("look"), list("abcd"), list("efgh")], recall=True)
+    assert app.words_to_practice == ["look"]
+    assert app.chords_map["looks"]["frequency"] == "7"
+
+    async def exercise():
+        async with app.run_test() as pilot:
+            await pilot.press(*"look", "space")
+            assert app.words_to_practice == ["looks"]
+            assert "looks" not in app.progress["words"]
+            assert app.chord_for_word("looks", True) == "lk1"
+            assert "look + alt1" in str(app.query_one(learn.WordDisplay).render())
+            await pilot.press(*"looks", "space")
+            assert app.progress["words"]["look"]["reps"] == 1
+            assert app.progress["words"]["looks"]["reps"] == 1
+            assert app.progress["daily"]["new_count"] == 2
+            assert app.words_to_practice == ["looked"]
+            assert app.progress["words"]["looks"]["mapping"] == app.fingerprints["looks"]
+
+    asyncio.run(exercise())
+
+
+def test_new_alt_respects_daily_quota(tmp_path, monkeypatch):
+    import asyncio
+    from chordgen import learn, srs
+    from chordgen.config import LearnOptions
+
+    monkeypatch.setattr(srs, "PROGRESS_FILE", tmp_path / "progress.json")
+    app = learn.LearnApp([
+        {"word": "go", "chord": "go", "frequency": "4", "alt1": "went"},
+    ], LearnOptions(show_words=2, learning_steps=1, new_words_per_day=1))
+
+    async def exercise():
+        async with app.run_test() as pilot:
+            await pilot.press("g", "o", "space")
+            assert app.words_to_practice == []
+            assert "went" not in app.progress["words"]
+
+    asyncio.run(exercise())
+
+
+def test_assisted_recall_and_errors_do_not_enter_speed_history(tmp_path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from chordgen import learn, srs
+    from chordgen.config import LearnOptions
+
+    monkeypatch.setattr(srs, "PROGRESS_FILE", tmp_path / "progress.json")
+    clock = SimpleNamespace(now=10.0)
+    monkeypatch.setattr(learn, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    app = learn.LearnApp([
+        {"word": "hello", "chord": "hl", "frequency": "6"},
+        {"word": "world", "chord": "wd", "frequency": "5"},
+    ], LearnOptions(show_words=2, learning_steps=1), recall=True)
+
+    async def exercise():
+        async with app.run_test() as pilot:
+            assert app.word_was_assisted
+            clock.now = 12.0
+            await pilot.press(*"hello", "space")
+            assert app.progress["recall_speed_samples"] == []
+            await pilot.press("x", "w", "backspace")
+            assert app.word_started_at == 12.0
+            clock.now = 15.0
+            await pilot.press(*"world", "space")
+            assert app.progress["recall_speed_samples"] == []
+            assert app.progress["words"]["world"]["card"]["state"] != 2
+            assert not app.flashing
+            assert app._flash_timer is None
+
+    asyncio.run(exercise())

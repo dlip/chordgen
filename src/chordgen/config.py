@@ -11,7 +11,7 @@ from chordgen.output.kanata import KanataOutput
 from chordgen.output.qmk import QmkOutput
 from chordgen.output.training import TrainingOutput
 from chordgen.output.zmk import ZmkOutput
-from pydantic import BaseModel, field_validator, Field
+from pydantic import BaseModel, field_validator, Field, ValidationInfo
 from chordgen.pydantic import File
 
 DEFAULT_CONFIG = CONFIG_DIR / "config.yaml"
@@ -44,9 +44,9 @@ class LearnOptions(BaseModel):
         default=8,
         description=(
             "Number of lapses (Again ratings on a graduated word) "
-            "after which a word is considered a 'leech' and called "
-            "out in the session summary. Set to 0 to disable leech "
-            "detection."
+            "after which a word is flagged as a 'leech' in the "
+            "chordgen difficult report. Set to 0 to disable leech "
+            "labels."
         ),
     )
     mastery_threshold: int = Field(
@@ -163,6 +163,14 @@ class DrillOptions(BaseModel):
 
 
 class BookOptions(BaseModel):
+    reset_word_on_mistake: bool = Field(
+        default=True,
+        description=(
+            "When true, a typing mistake on a learned chord resets the "
+            "current word to its first character. Unlearned words and false "
+            "both resume from the character where the mistake occurred."
+        ),
+    )
     wpm_window_seconds: int = Field(
         default=30,
         description=(
@@ -426,6 +434,32 @@ class GenOptions(BaseModel):
         default=0,
         description="The minimum length a chord, setting this to 2 and disabling the chord key is a way to avoid needing a chord key. This works well on CharaChorder, but you will need to lower the chord timeout to avoid missfires on other keyboards.",
     )
+    ignore_words: list[str] = Field(
+        default=[
+            "ha",
+            "ho",
+            "hoo",
+            "doo",
+            "hee",
+            "ah",
+            "um",
+            "eh",
+            "hm",
+            "ya",
+            "oi",
+            "em",
+            "mps",
+            "non",
+        ],
+        description=(
+            "Words to ignore during ``chordgen gen``. Ignored words stay "
+            "in chords.csv but are skipped when scoring and assigning "
+            "chords, so they won't produce 'unable to find options' "
+            "warnings and won't consume chord keys. Useful for low-value "
+            "short words (fillers, interjections, dialect forms). Matching "
+            "is case-insensitive."
+        ),
+    )
     key_replacement: dict[str, str] = Field(
         default={},
         description=(
@@ -441,11 +475,22 @@ class GenOptions(BaseModel):
             "lowercase letter that exists on your keyboard."
         ),
     )
+    debug: bool = Field(
+        default=False,
+        description=(
+            "When true, gen writes a `debug` column to chords.csv "
+            "containing per-row assignment diagnostics (assignment "
+            "weight, chosen option score, and the top alternative "
+            "candidates considered). Useful for understanding why a "
+            "particular chord was assigned to a word. Default false."
+        ),
+    )
 
     @field_validator("file", mode="after")
     @classmethod
-    def ensure_parent_dir(cls, v: Path):
-        v.parent.mkdir(parents=True, exist_ok=True)
+    def ensure_parent_dir(cls, v: Path, info: ValidationInfo):
+        if not (info.context or {}).get("read_only"):
+            v.parent.mkdir(parents=True, exist_ok=True)
         return v
 
     @field_validator("key_replacement", mode="after")
@@ -495,7 +540,7 @@ def save_config(config: "Config", config_file: Path = DEFAULT_CONFIG) -> None:
     config_file.write_text(yaml.safe_dump(config.model_dump()))
 
 
-def load_or_create_config(config_file: Path = DEFAULT_CONFIG) -> Config:
+def load_or_create_config(config_file: Path = DEFAULT_CONFIG, *, write_back: bool = True) -> Config:
     if config_file != DEFAULT_CONFIG and not config_file.exists():
         raise Exception(f"Config file does not exist: {config_file}")
 
@@ -521,7 +566,8 @@ def load_or_create_config(config_file: Path = DEFAULT_CONFIG) -> Config:
     # Validate + apply defaults
     config = Config.model_validate(raw)
 
-    # Optionally rewrite file if missing fields were added
-    config_file.write_text(yaml.safe_dump(config.model_dump()))
+    # Read-only commands must not rewrite even a defaults-only migration.
+    if write_back:
+        config_file.write_text(yaml.safe_dump(config.model_dump()))
 
     return config

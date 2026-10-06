@@ -62,6 +62,16 @@ def test_collect_learned_words_intersects_review_state_with_chords_map():
     assert app.learned_words == {"the", "of"}
 
 
+def test_changed_mapping_is_not_treated_as_learned():
+    chords = [{"word": "the", "chord": "te"}]
+    progress = _progress_with({"the": State.Review})
+    progress["words"]["the"]["mapping"] = "old"
+    app = _new_drill(chords, progress)
+    app.fingerprints = {"the": "new"}
+    assert app._collect_learned_words(progress) == set()
+    assert progress["words"]["the"]["mapping"] == "old"
+
+
 def test_default_pool_is_graduated_only():
     chords = [
         {"word": "the", "chord": "te"},
@@ -116,7 +126,7 @@ def test_filter_custom_words_drops_words_without_chord():
     ]
 
 
-def test_collect_learned_words_includes_alts_of_graduated_base():
+def test_collect_learned_words_requires_each_alts_own_graduation():
     chords = [
         {
             "word": "car",
@@ -135,13 +145,13 @@ def test_collect_learned_words_includes_alts_of_graduated_base():
     ]
     # ``car`` is graduated, ``the`` is still in Learning.
     progress = _progress_with(
-        {"car": State.Review, "the": State.Learning}
+        {"car": State.Review, "cars": State.Review, "carred": State.Learning, "the": State.Learning}
     )
 
     app = _new_drill(chords, progress)
 
-    # Base + its alts ride along; the unrelated row's alts don't.
-    assert app.learned_words == {"car", "cars", "carred"}
+    # Neither a new alt nor a learning alt inherits base mastery.
+    assert app.learned_words == {"car", "cars"}
 
 
 def test_chord_for_word_returns_slot_suffixed_chord_for_alt():

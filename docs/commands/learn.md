@@ -15,12 +15,13 @@ The session model mirrors Anki: each calendar day has a budget of
 reviews. The session ends when the budget is empty and any in-flight
 learning words have graduated.
 
-- Words are picked first from cards that are overdue in the FSRS
-  schedule (sorted by retrievability), using calendar-date comparison
-  (Anki-style — anything due today appears). Then from words your
-  typing speed has flagged as slow, then by descending frequency for
-  words you've never seen. Each bucket is capped by the day's
-  remaining review / new budget.
+- Words interrupted during learning or relearning resume first, even after
+  quitting and reopening learn mode or exhausting a daily quota. Remaining
+  slots are picked from cards overdue in the FSRS schedule (sorted by
+  retrievability), using calendar-date comparison (Anki-style — anything due
+  today appears). Then from words your typing speed has flagged as slow, then
+  by descending frequency for words you've never seen. Review and new buckets
+  are capped by the day's remaining budget.
 - New / learning words show their chord directly under the word.
   Brand-new cards show the chord for the first `learn.show_chord_steps`
   consecutive correct reps, then hide it for the remaining learning
@@ -33,15 +34,16 @@ learning words have graduated.
 - Any mistake during a word grades the review as `Again`, sending the
   card back into the learning queue. An `Again` on a card already in
   Review counts as a *lapse*; words that accumulate
-  `learn.leech_threshold` lapses are flagged as **leeches** in the
-  session summary so you can re-pin or revise the chord in
-  `chords.csv`.
-- Per-word speed grading: the WPM of each clean word is compared to a
-  rolling median of recent samples. Words below
-  `learn.slow_wpm_fraction` of the median are graded `Hard` (instead
-  of `Good`) so FSRS schedules them sooner. The first word of a
-  session and any word that flashed red are excluded from speed
-  grading.
+  `learn.leech_threshold` lapses are flagged as **leeches** in
+  [`chordgen difficult`](difficult.md). Use that report to choose forms
+  to practise or inspect before manually changing `chords.csv`.
+- Per-word speed grading measures from activation of the current word
+  through its committing space, including hesitation before a firmware
+  macro emits text. Clean words below `learn.slow_wpm_fraction` of the
+  rolling median are graded `Hard` instead of `Good`. The first word is
+  measured too; error attempts are excluded from speed samples. Because
+  upcoming words are visible, this mode measures throughput, not isolated
+  recall.
 - When a word is rescheduled mid-session it's appended to the tail of
   the visible queue rather than inserted right after the current word,
   so the next word doesn't flip under your fingers.
@@ -56,6 +58,36 @@ learning words have graduated.
   mode is about long-term retention rather than speed tests. For
   speed practice on words you already know, use the separate
   [`chordgen drill`](drill.md) mode.
+
+### Learning word families
+
+Assigned alt forms are separate practice cards. New forms become eligible
+once their base has graduated, then use the same daily quota, hint fading,
+and FSRS review rules as primary words. A hint such as `lk2` means the `lk`
+chord with `alt2`; the family label and keyboard indicator identify the
+modifier. These follow your actual CSV slots, including irregular and manual
+forms, rather than guessing suffixes. Each form's own source frequency is
+used when present.
+
+Learning `look` does not mark `looks`, `looked`, or `looking` mastered. Drill
+and book highlight an alt as learned only after its own card graduates on
+the current chord/layout/slot. Changing a slot requires relearning that form,
+not the unaffected base. `gen --preserve-learned` also protects the owning
+base and slot when an alt has been learned.
+
+### Isolated recall
+
+Run `chordgen learn --recall` to hide the upcoming queue and show only the
+active word. Timing starts when that prompt is displayed and ends at its
+committing space. Existing hint fading still applies: assisted attempts
+update FSRS, but only clean attempts without a chord hint contribute to
+recall speed and latency measurements. This measures prompt-to-completion,
+not raw physical key latency, and cannot distinguish typing from a chord.
+
+Recall and flowing practice keep separate speed thresholds. On the first
+load after upgrading, older macro-output speed samples are discarded in
+memory while FSRS cards, repetitions, lapses, and daily quotas are retained.
+Loading does not change the file; the next answered word saves the migration.
 
 ### Useful keys during a session
 

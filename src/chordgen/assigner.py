@@ -15,12 +15,11 @@ Solved exactly via scipy.sparse.csgraph.min_weight_full_bipartite_matching
 second and produces a globally cost-optimal assignment, replacing the
 old greedy + 2-swap + eviction phases.
 
-Cost model: cost(option, word) = option.score * weight(word), where weight
-is the parsed `frequency` column floored at min_frequency_weight and
-raised to `frequency_exponent` (default 3.0). Higher weight = paying score
-hurts more, so frequent words attract low-score chords. An exponent > 1
-sharpens that preference and discourages the matcher from trading a
-common word's short chord to a rarer competitor.
+Cost model: cost(option, word) = option.score * family_weight(word).
+Each surface form's parsed `frequency` is floored at min_frequency_weight
+and raised to `frequency_exponent` (default 3.0); unique covered forms'
+weights are then added to their owner's weight. This is a source-agnostic
+utility heuristic, not an occurrence probability or measured typing cost.
 
 When `assignment.priority_tiers` is non-empty, the pool is split into
 successive tiers by frequency rank and each tier is solved by the same
@@ -38,7 +37,7 @@ from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import min_weight_full_bipartite_matching
 
 from chordgen.alt_generator import is_base_form
-from chordgen.chord import Chord, Option
+from chordgen.chord import Chord, Option, is_pinned
 from chordgen.config import GenOptions
 
 
@@ -46,6 +45,7 @@ from chordgen.config import GenOptions
 class AssignmentReport:
     no_options: list[str] = field(default_factory=list)
     duplicate: list[str] = field(default_factory=list)
+    alt_covered: list[str] = field(default_factory=list)
     cost: float = 0.0
 
 
@@ -70,13 +70,8 @@ def _viable_options(chord: Chord, min_chord_length: int) -> list[Option]:
 
 
 def _is_reserved(chord: Chord) -> bool:
-    """A row is user-reserved if it has a chord pinned by hand.
-
-    Setup writes `frequency` for every generated row; a hand-edited row
-    won't have it. So `chord` set with empty `frequency` is the signal
-    that the user wants this chord pinned.
-    """
-    return bool(chord.get("chord")) and not chord.get("frequency")
+    """A row is user-reserved if its assigned chord is pinned."""
+    return bool(chord.get("chord")) and is_pinned(chord)
 
 
 def _passes_min_word_length(chord: Chord, min_word_length: int) -> bool:
@@ -103,6 +98,42 @@ def _split_into_tiers(
         return [(0, len(pool))]
     bounds = [0] + [min(c, len(pool)) for c in cutoffs] + [len(pool)]
     return [(bounds[i], bounds[i + 1]) for i in range(len(bounds) - 1)]
+
+
+def _family_weights(
+    batch: list[Chord],
+    viables: list[list[Option]],
+    rows: dict[str, Chord],
+    coverage: dict[str, set[str]],
+    reserved_keys: set[str],
+    options: GenOptions,
+) -> list[float]:
+    """Pool existing per-form utility, with one deterministic owner per form.
+
+    An already assigned primary or family has precedence. For new families,
+    the first viable owner in CSV order gets the contribution. This is a
+    potential-coverage heuristic; the matcher still decides which owners
+    succeed, and orphan recovery handles unsuccessful ones.
+    """
+    cfg = options.assignment
+    utility = {
+        word: _parse_freq(row, cfg.min_frequency_weight) ** cfg.frequency_exponent
+        for word, row in rows.items()
+    }
+    claimed = {c["word"].lower() for c in batch}
+    claimed.update(word for word, row in rows.items() if row.get("chord"))
+    for word, row in rows.items():
+        if row.get("chord"):
+            claimed.update(coverage.get(word, set()))
+    weights = [utility[c["word"].lower()] for c in batch]
+    for i, (row, candidates) in enumerate(zip(batch, viables)):
+        if not any(_sorted_key(o["chord"]) not in reserved_keys for o in candidates):
+            continue
+        for alt in sorted(coverage.get(row["word"].lower(), set())):
+            if alt not in claimed and alt in utility:
+                weights[i] += utility[alt]
+                claimed.add(alt)
+    return weights
 
 
 def _solve_pool(
@@ -190,19 +221,34 @@ def _solve_pool(
     matched_count = 0
     unmatched_count = 0
     tier_cost = 0.0
+    debug_enabled = options.debug
     for r, c in zip(matched_rows, matched_cols):
         chord = pool[start + r]
+        w = weights[start + r]
         if c >= n_chord_cols:
             report.no_options.append(chord["word"].lower())
             unmatched_count += 1
+            if debug_enabled:
+                chord["debug"] = f"unmatched w={w:.3f}"
             continue
         opt = edge_option[(r, c)]
         chord["chord"] = opt["chord"]
         key = _sorted_key(opt["chord"])
-        tier_cost += opt["score"] * weights[start + r]
+        tier_cost += opt["score"] * w
         holder_by_key[key] = chord["word"].lower()
         reserved_keys.add(key)
         matched_count += 1
+        if debug_enabled:
+            # Populate debug column with weight, chosen-option score,
+            # and the next few candidates the matcher could have
+            # picked (sorted by score) so misassignments are
+            # diagnosable directly from the CSV.
+            candidates = sorted(tier_viables[r], key=lambda o: o["score"])[:4]
+            cand_str = " ".join(f"{o['chord']}:{o['score']}" for o in candidates)
+            chord["debug"] = (
+                f"w={w:.3f} pick={opt['chord']}:{opt['score']} "
+                f"cands=[{cand_str}]"
+            )
 
     report.cost += tier_cost
     print(
@@ -211,17 +257,24 @@ def _solve_pool(
     )
 
 
-def assign_chords(chords: list[Chord], options: GenOptions) -> AssignmentReport:
+def assign_chords(
+    chords: list[Chord], options: GenOptions, *, preserve_words: set[str] | None = None,
+) -> AssignmentReport:
     report = AssignmentReport()
     cfg = options.assignment
-    floor = cfg.min_frequency_weight
+    preserve_words = {w.lower() for w in (preserve_words or set())}
+
+    def reserved(chord: Chord) -> bool:
+        return _is_reserved(chord) or (
+            bool(chord.get("chord")) and chord["word"].lower() in preserve_words
+        )
 
     # ---- Phase A: reserved chords ----------------------------------------
     # User-pinned rows are removed from the optimisation entirely; their
     # chord-keys are reserved so no other word can match them.
     reserved_keys: set[str] = set()
     for chord in chords:
-        if not _is_reserved(chord):
+        if not reserved(chord):
             # Clear any chord left over from a previous gen run so the
             # row is eligible for reassignment.
             chord["chord"] = ""
@@ -234,88 +287,89 @@ def assign_chords(chords: list[Chord], options: GenOptions) -> AssignmentReport:
             )
         reserved_keys.add(key)
 
-    # ---- Build pool of words eligible for assignment ---------------------
-    # Words reachable as another row's alt (e.g. "made" as the past form
-    # of "make") shouldn't get a primary chord — they'd shadow nothing
-    # useful and waste contention. Coverage is contributed only by
-    # *base/root* rows (verbs in lemma form, nominative pronouns,
-    # ``this``, cardinal numbers, present-tense modals, ...). This
-    # guarantees that the canonical base of a paradigm survives even
-    # when the inflected sibling has higher SUBTLEX frequency: e.g.
-    # ``your`` doesn't cover ``you``, and ``that`` doesn't cover
-    # ``this``. Open-class categories (verb / noun / adjective / adverb)
-    # treat every row as a base, preserving the historical behaviour
-    # there.
-    coverable: set[str] = set()
+    # Deduplicate before constructing coverage: a discarded row must not
+    # suppress a word through alt slots that will never be emitted.
+    rows: dict[str, Chord] = {}
     for chord in chords:
         word = chord["word"].lower()
-        if not _passes_min_word_length(chord, options.min_word_length):
-            continue
-        if not is_base_form(chord["word"], chord.get("category", "")):
-            continue
-        for slot in ("alt1", "alt2", "alt3"):
-            alt = (chord.get(slot) or "").strip().lower()
-            if alt and alt != word:
-                coverable.add(alt)
-
-    seen_words: set[str] = set()
-    pool: list[Chord] = []
-    skipped_alt_covered: list[str] = []
-    for chord in chords:
-        word = chord["word"].lower()
-        if word in seen_words:
+        if word in rows:
             report.duplicate.append(word)
             continue
-        seen_words.add(word)
-        if not _passes_min_word_length(chord, options.min_word_length):
-            continue
-        if _is_reserved(chord):
-            continue
-        if word in coverable:
-            chord["alt1"] = ""
-            chord["alt2"] = ""
-            chord["alt3"] = ""
-            skipped_alt_covered.append(word)
-            continue
-        pool.append(chord)
+        rows[word] = chord
 
-    if not pool:
-        _print_diagnostics(report, skipped_alt_covered, [], [], {})
-        return report
+    eligible = [
+        c for c in rows.values()
+        if _passes_min_word_length(c, options.min_word_length)
+        and not reserved(c)
+    ]
+    coverage = {
+        word: {
+            alt for slot in ("alt1", "alt2", "alt3")
+            if (alt := (c.get(slot) or "").strip().lower()) and alt != word
+        }
+        for word, c in rows.items()
+        if (reserved(c) or _passes_min_word_length(c, options.min_word_length))
+        and is_base_form(c["word"], c.get("category", ""))
+    }
+    coverable = set().union(*coverage.values()) if coverage else set()
+    pool = [c for c in eligible if c["word"].lower() not in coverable]
+    deferred = [c for c in eligible if c["word"].lower() in coverable]
+    holder_by_key = {
+        _sorted_key(c["chord"]): c["word"].lower()
+        for c in rows.values() if reserved(c)
+    }
 
-    # ---- Build per-row viables / weights once over the full pool --------
-    # Reserved-key filtering happens per-tier inside _solve_pool, so we
-    # don't apply it here.
-    weights: list[float] = []
-    viables: list[list[Option]] = []
-    exponent = cfg.frequency_exponent
-    for chord in pool:
-        v = _viable_options(chord, options.min_chord_length)
-        viables.append(v)
-        weights.append(_parse_freq(chord, floor) ** exponent)
+    def solve(batch: list[Chord], label: str) -> None:
+        viables = [_viable_options(c, options.min_chord_length) for c in batch]
+        weights = _family_weights(batch, viables, rows, coverage, reserved_keys, options)
+        bounds = _split_into_tiers(batch, list(cfg.priority_tiers))
+        for i, (start, end) in enumerate(bounds):
+            if start != end:
+                _solve_pool(
+                    batch, viables, weights, start, end, reserved_keys,
+                    options, report, holder_by_key,
+                    f"{label} {i + 1}/{len(bounds)} (n={end - start})",
+                )
 
-    # ---- Solve each tier in turn ----------------------------------------
-    holder_by_key: dict[str, str] = {}
-    tier_bounds = _split_into_tiers(pool, list(cfg.priority_tiers))
-    n_tiers = len(tier_bounds)
-    for i, (start, end) in enumerate(tier_bounds):
-        if start == end:
-            continue
-        tier_label = f"Tier {i + 1}/{n_tiers} (n={end - start})"
-        _solve_pool(
-            pool,
-            viables,
-            weights,
-            start,
-            end,
-            reserved_keys,
-            options,
-            report,
-            holder_by_key,
-            tier_label,
-        )
+    def actual_coverage() -> set[str]:
+        return {
+            alt for word, alts in coverage.items() if rows[word].get("chord")
+            for alt in alts
+        }
 
-    _print_diagnostics(report, skipped_alt_covered, pool, viables, holder_by_key)
+    solve(pool, "Tier")
+    # Recover deferred forms against remaining keys. Solve independent
+    # roots together; break a coverage cycle in CSV order. Each iteration
+    # removes at least one row, so failed owners cannot defer forms forever.
+    pending = deferred[:]
+    while pending:
+        covered = actual_coverage()
+        pending = [c for c in pending if c["word"].lower() not in covered]
+        if not pending:
+            break
+        pending_coverage = {
+            alt for c in pending for alt in coverage.get(c["word"].lower(), set())
+        }
+        batch = [c for c in pending if c["word"].lower() not in pending_coverage]
+        if not batch:
+            batch = pending[:1]
+        solve(batch, "Recovery")
+        attempted = {c["word"].lower() for c in batch}
+        pending = [c for c in pending if c["word"].lower() not in attempted]
+
+    covered = actual_coverage()
+    report.alt_covered = [
+        c["word"].lower() for c in eligible
+        if not c.get("chord") and c["word"].lower() in covered
+    ]
+    report.no_options = [
+        c["word"].lower() for c in eligible
+        if not c.get("chord") and c["word"].lower() not in covered
+    ]
+    # Keep unassigned rows' alt definitions: they may be needed by recovery
+    # on the next generation run, and no emitter uses an unassigned row.
+    viables = [_viable_options(c, options.min_chord_length) for c in eligible]
+    _print_diagnostics(report, report.alt_covered, eligible, viables, holder_by_key)
     return report
 
 

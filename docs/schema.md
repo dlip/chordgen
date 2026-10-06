@@ -94,7 +94,23 @@
     unmatched_penalty: 10000.0
   min_word_length: 3
   min_chord_length: 0
+  ignore_words:
+  - ha
+  - ho
+  - hoo
+  - doo
+  - hee
+  - ah
+  - um
+  - eh
+  - hm
+  - ya
+  - oi
+  - em
+  - mps
+  - non
   key_replacement: {}
+  debug: false
   ```
 
 - <a id="properties/output"></a>**`output`**: Refer to *[#/$defs/OutputOptions](#%24defs/OutputOptions)*. Default:
@@ -204,6 +220,7 @@
 - <a id="properties/book"></a>**`book`**: Refer to *[#/$defs/BookOptions](#%24defs/BookOptions)*. Default:
 
   ```yaml
+  reset_word_on_mistake: true
   wpm_window_seconds: 30
   max_width: 80
   always_show_chords: false
@@ -298,6 +315,7 @@
   - <a id="%24defs/AssignmentOptions/properties/priority_tiers"></a>**`priority_tiers`** *(array)*: Cumulative frequency-rank cutoffs for tiered assignment. The pool (already in descending-frequency order) is split at each cutoff, then each tier is solved by the optimal matcher in order, with previous tiers' chord keys reserved out. Default [] runs a single global pass. Example [500, 1000] runs three passes: top 500 -> next 500 -> rest. Cutoffs must be strictly increasing; values >= len(pool) are clamped. Default: `[]`.
     - <a id="%24defs/AssignmentOptions/properties/priority_tiers/items"></a>**Items** *(integer)*
 - <a id="%24defs/BookOptions"></a>**`BookOptions`** *(object)*
+  - <a id="%24defs/BookOptions/properties/reset_word_on_mistake"></a>**`reset_word_on_mistake`** *(boolean)*: When true, a typing mistake on a learned chord resets the current word to its first character. Unlearned words and false both resume from the character where the mistake occurred. Default: `true`.
   - <a id="%24defs/BookOptions/properties/wpm_window_seconds"></a>**`wpm_window_seconds`** *(integer)*: Sliding window (in seconds) over which the running WPM is computed in book mode. Default: `30`.
   - <a id="%24defs/BookOptions/properties/max_width"></a>**`max_width`** *(integer)*: Maximum width (in characters) of the rendered text block in book mode. Long paragraphs are wrapped to this width. Default: `80`.
   - <a id="%24defs/BookOptions/properties/always_show_chords"></a>**`always_show_chords`** *(boolean)*: When true, the chord for the current word is rendered beneath it the moment the cursor lands on it, instead of only after a stumble. Mirrors the drill option of the same name. Default: `false`.
@@ -306,9 +324,9 @@
 - <a id="%24defs/DemonstrativeAltOptions"></a>**`DemonstrativeAltOptions`** *(object)*
   - <a id="%24defs/DemonstrativeAltOptions/properties/enabled"></a>**`enabled`** *(boolean)*: Default: `true`.
   - <a id="%24defs/DemonstrativeAltOptions/properties/forms"></a>**`forms`** *(array)*: Demonstrative forms to fill alt1..alt3 with, in order. Demonstratives are ``this``, ``that``, ``these``, and ``those`` arranged on number (singular/plural) and distance (proximal/distal) axes. Length must be at most 3. Default: `["plural", "distal"]`.
-    - <a id="%24defs/DemonstrativeAltOptions/properties/forms/items"></a>**Items** *(string)*: Must be one of: "singular", "plural", "proximal", or "distal".
+    - <a id="%24defs/DemonstrativeAltOptions/properties/forms/items"></a>**Items** *(string)*: Must be one of: "singular", "plural", "proximal" or "distal".
 - <a id="%24defs/DirectionalKeyboardOptions"></a>**`DirectionalKeyboardOptions`** *(object)*
-  - <a id="%24defs/DirectionalKeyboardOptions/properties/layout"></a>**`layout`** *(string)*: Must be one of: "charachorder", "stained", "svalboard_qwerty", or "custom". Default: `"charachorder"`.
+  - <a id="%24defs/DirectionalKeyboardOptions/properties/layout"></a>**`layout`** *(string)*: Must be one of: "charachorder", "stained", "svalboard_qwerty" or "custom". Default: `"charachorder"`.
   - <a id="%24defs/DirectionalKeyboardOptions/properties/directional_change_penalty"></a>**`directional_change_penalty`** *(integer)*: A penalty to add when chords have different directions per finger on the same hand. Can be set to -1 to disable this type of chord. Default: `2`.
   - <a id="%24defs/DirectionalKeyboardOptions/properties/custom_layout"></a>**`custom_layout`** *(array)*: Default: `["_X__X__X__X__X__X__X__X_", "X_XX_XX_XX_XX_XX_XX_XX_X", "_X__X__X__X__X__X__X__X_", "_X__X_", "X_XX_X", "_X__X_", "_X__X_", "X_XX_X", "_X__X_"]`.
     - <a id="%24defs/DirectionalKeyboardOptions/properties/custom_layout/items"></a>**Items** *(string)*
@@ -424,8 +442,11 @@
 
   - <a id="%24defs/GenOptions/properties/min_word_length"></a>**`min_word_length`** *(integer)*: Default: `3`.
   - <a id="%24defs/GenOptions/properties/min_chord_length"></a>**`min_chord_length`** *(integer)*: The minimum length a chord, setting this to 2 and disabling the chord key is a way to avoid needing a chord key. This works well on CharaChorder, but you will need to lower the chord timeout to avoid missfires on other keyboards. Default: `0`.
+  - <a id="%24defs/GenOptions/properties/ignore_words"></a>**`ignore_words`** *(array)*: Words to ignore during ``chordgen gen``. Ignored words stay in chords.csv but are skipped when scoring and assigning chords, so they won't produce 'unable to find options' warnings and won't consume chord keys. Useful for low-value short words (fillers, interjections, dialect forms). Matching is case-insensitive. Default: `["ha", "ho", "hoo", "doo", "hee", "ah", "um", "eh", "hm", "ya", "oi", "em", "mps", "non"]`.
+    - <a id="%24defs/GenOptions/properties/ignore_words/items"></a>**Items** *(string)*
   - <a id="%24defs/GenOptions/properties/key_replacement"></a>**`key_replacement`** *(object)*: Map characters to replacements when generating chord candidates. For example, if your keyboard lacks 'q' and 'z', set {'q': 'k', 'z': 's'} so chords use 'k' instead of 'q' and 's' instead of 'z' -- the typed word is unaffected, only the chord string changes. Useful for remapping non-letter characters too: "'": x lets a word like "o'clock" earn a chord that contains 'x' wherever the apostrophe sits. Each key must be a single lowercase character; its replacement must be a single lowercase letter that exists on your keyboard. Can contain additional properties. Default: `{}`.
     - <a id="%24defs/GenOptions/properties/key_replacement/additionalProperties"></a>**Additional properties** *(string)*
+  - <a id="%24defs/GenOptions/properties/debug"></a>**`debug`** *(boolean)*: When true, gen writes a `debug` column to chords.csv containing per-row assignment diagnostics (assignment weight, chosen option score, and the top alternative candidates considered). Useful for understanding why a particular chord was assigned to a word. Default false. Default: `false`.
 - <a id="%24defs/KanataOutput"></a>**`KanataOutput`** *(object)*
   - <a id="%24defs/KanataOutput/properties/file"></a>**`file`** *(string, format: path)*: Default: `"~/.config/chordgen/kanata_chords.kbd"`.
   - <a id="%24defs/KanataOutput/properties/chord_keys"></a>**`chord_keys`** *(array)*: Default: `["prtsc"]`.
@@ -496,7 +517,7 @@
   - <a id="%24defs/LearnOptions/properties/show_words"></a>**`show_words`** *(integer)*: Number of words shown on screen at once during learning. Default: `10`.
   - <a id="%24defs/LearnOptions/properties/new_words_per_day"></a>**`new_words_per_day`** *(integer)*: Maximum number of brand-new words introduced per calendar day, inspired by Anki's 'new cards per day' setting. Once the day's quota is exhausted no more new words are added until tomorrow. Default: `20`.
   - <a id="%24defs/LearnOptions/properties/reviews_per_day"></a>**`reviews_per_day`** *(integer)*: Maximum number of overdue / re-drilled review words surfaced per calendar day. Prevents a long absence from dumping the entire backlog at once. Default: `200`.
-  - <a id="%24defs/LearnOptions/properties/leech_threshold"></a>**`leech_threshold`** *(integer)*: Number of lapses (Again ratings on a graduated word) after which a word is considered a 'leech' and called out in the session summary. Set to 0 to disable leech detection. Default: `8`.
+  - <a id="%24defs/LearnOptions/properties/leech_threshold"></a>**`leech_threshold`** *(integer)*: Number of lapses (Again ratings on a graduated word) after which a word is flagged as a 'leech' in the chordgen difficult report. Set to 0 to disable leech labels. Default: `8`.
   - <a id="%24defs/LearnOptions/properties/mastery_threshold"></a>**`mastery_threshold`** *(integer)*: Number of total FSRS reviews before a word is considered mastered and its chord is hidden during practice. If you make a mistake on a mastered word, its chord is revealed again for that attempt. Default: `3`.
   - <a id="%24defs/LearnOptions/properties/learning_steps"></a>**`learning_steps`** *(integer)*: Number of consecutive correct repetitions a brand-new word must earn in one session before it graduates to Review state. Each error resets the step counter to zero so the word starts over. Default: `5`.
   - <a id="%24defs/LearnOptions/properties/show_chord_steps"></a>**`show_chord_steps`** *(integer)*: How many of the initial learning steps show the chord during the learning phase. After this many consecutive correct reps the chord is hidden for the remaining learning steps. An error resets the counter and the chord reappears. Default: `3`.
@@ -518,7 +539,7 @@
     - <a id="%24defs/NumberAltOptions/properties/forms/items"></a>**Items** *(string)*: Must be one of: "cardinal" or "ordinal".
 - <a id="%24defs/OutputOptions"></a>**`OutputOptions`** *(object)*
   - <a id="%24defs/OutputOptions/properties/formats"></a>**`formats`** *(array)*: Default: `["qmk", "zmk", "charachorder", "kanata", "training"]`.
-    - <a id="%24defs/OutputOptions/properties/formats/items"></a>**Items** *(string)*: Must be one of: "qmk", "zmk", "charachorder", "kanata", or "training".
+    - <a id="%24defs/OutputOptions/properties/formats/items"></a>**Items** *(string)*: Must be one of: "qmk", "zmk", "charachorder", "kanata" or "training".
   - <a id="%24defs/OutputOptions/properties/qmk"></a>**`qmk`**: Refer to *[#/$defs/QmkOutput](#%24defs/QmkOutput)*. Default:
 
     ```yaml
@@ -608,7 +629,7 @@
 - <a id="%24defs/PronounAltOptions"></a>**`PronounAltOptions`** *(object)*
   - <a id="%24defs/PronounAltOptions/properties/enabled"></a>**`enabled`** *(boolean)*: Default: `true`.
   - <a id="%24defs/PronounAltOptions/properties/forms"></a>**`forms`** *(array)*: Pronoun forms to fill alt1..alt3 with, in order. Length must be at most 3. Default: `["objective", "possessive_det", "reflexive"]`.
-    - <a id="%24defs/PronounAltOptions/properties/forms/items"></a>**Items** *(string)*: Must be one of: "nominative", "objective", "possessive_det", "possessive_pron", or "reflexive".
+    - <a id="%24defs/PronounAltOptions/properties/forms/items"></a>**Items** *(string)*: Must be one of: "nominative", "objective", "possessive_det", "possessive_pron" or "reflexive".
 - <a id="%24defs/QmkOutput"></a>**`QmkOutput`** *(object)*
   - <a id="%24defs/QmkOutput/properties/file"></a>**`file`** *(string, format: path)*: Default: `"~/.config/chordgen/qmk_chords.def"`.
   - <a id="%24defs/QmkOutput/properties/chord_keys"></a>**`chord_keys`** *(array)*: Default: `["KC_CHORD"]`.
@@ -636,7 +657,7 @@
 
     - <a id="%24defs/QmkOutput/properties/key_codes/additionalProperties"></a>**Additional properties** *(string)*
 - <a id="%24defs/StandardKeyboardOptions"></a>**`StandardKeyboardOptions`** *(object)*
-  - <a id="%24defs/StandardKeyboardOptions/properties/layout"></a>**`layout`** *(string)*: Must be one of: "qwerty", "colemak", "colemak_dh", "canary", "engram_2021", "engram_en", "enthium_v14", or "custom". Default: `"qwerty"`.
+  - <a id="%24defs/StandardKeyboardOptions/properties/layout"></a>**`layout`** *(string)*: Must be one of: "qwerty", "colemak", "colemak_dh", "canary", "engram_2021", "engram_en", "enthium_v14" or "custom". Default: `"qwerty"`.
   - <a id="%24defs/StandardKeyboardOptions/properties/scissor_penalty"></a>**`scissor_penalty`** *(integer)*: A penalty to add when pressing keys on the top and bottom rows together. Can be set to -1 to disable this type of chord. Default: `3`.
   - <a id="%24defs/StandardKeyboardOptions/properties/same_column_chord_penalty"></a>**`same_column_chord_penalty`** *(integer)*: A penalty to add when pressing 2 keys and the same time with the same finger in the same column. Can be set to -1 to disable this type of chord. Default: `2`.
   - <a id="%24defs/StandardKeyboardOptions/properties/same_row_chord_penalty"></a>**`same_row_chord_penalty`** *(integer)*: A penalty to add when pressing 2 keys and the same time with the same finger in the same row. Can be set to -1 to disable this type of chord. Default: `2`.
@@ -650,7 +671,7 @@
 - <a id="%24defs/VerbAltOptions"></a>**`VerbAltOptions`** *(object)*
   - <a id="%24defs/VerbAltOptions/properties/enabled"></a>**`enabled`** *(boolean)*: Default: `true`.
   - <a id="%24defs/VerbAltOptions/properties/forms"></a>**`forms`** *(array)*: Verb forms to fill alt1..alt3 with, in order. Length must be at most 3. Default: `["3sg", "past", "gerund"]`.
-    - <a id="%24defs/VerbAltOptions/properties/forms/items"></a>**Items** *(string)*: Must be one of: "3sg", "past", "gerund", or "ppart".
+    - <a id="%24defs/VerbAltOptions/properties/forms/items"></a>**Items** *(string)*: Must be one of: "3sg", "past", "gerund" or "ppart".
 - <a id="%24defs/ZmkOutput"></a>**`ZmkOutput`** *(object)*
   - <a id="%24defs/ZmkOutput/properties/chords_file"></a>**`chords_file`** *(string, format: path)*: Default: `"~/.config/chordgen/zmk_chords.dtsi"`.
   - <a id="%24defs/ZmkOutput/properties/macros_file"></a>**`macros_file`** *(string, format: path)*: Default: `"~/.config/chordgen/zmk_macros.dtsi"`.

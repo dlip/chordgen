@@ -1,3 +1,9 @@
+import os
+
+# Avoid Textual's pixel-mouse resize path, which can divide by zero when a
+# terminal briefly reports a zero pixel size. Users may explicitly override it.
+os.environ.setdefault("TEXTUAL_SMOOTH_SCROLL", "0")
+
 import logging
 import re
 from pathlib import Path
@@ -13,7 +19,8 @@ from chordgen.config import (
     save_config,
 )
 from chordgen.constants import CONFIG_DIR
-from chordgen.gen import gen as run_gen
+from chordgen.gen import generate, write_chords
+from chordgen.srs import load_progress, save_progress
 from chordgen.vocab import SOURCES
 from chordgen.vocab.pipeline import build_chords_csv
 from chordgen.add import add_words
@@ -40,6 +47,9 @@ def callback(
     ),
 ):
     logging.basicConfig(level="INFO")
+    if ctx.invoked_subcommand in {"check", "difficult"}:
+        State.config_path = config
+        return
     if ctx.invoked_subcommand != "setup":
         if not config.exists():
             print(
@@ -47,7 +57,9 @@ def callback(
             )
             raise typer.Abort()
 
-    loaded_config = load_or_create_config(config)
+    loaded_config = load_or_create_config(
+        config, write_back=ctx.invoked_subcommand not in {"gen", "analyze"},
+    )
     if ctx.invoked_subcommand != "setup":
         if not loaded_config.gen.file.exists():
             print(
@@ -127,14 +139,105 @@ def setup(
 
 
 @app.command()
-def gen():
+def gen(
+    dry_run: bool = typer.Option(False, "--dry-run", help="Preview changes without writing chords or progress."),
+    preserve_learned: bool = typer.Option(False, "--preserve-learned", help="Reserve learned mappings and their family slots for this run."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Accept changes to learned mappings without prompting."),
+):
     """Score, generate alts, and assign chords to every word.
 
     Picks the optimal chord per word using a sparse minimum-weight
     bipartite matcher, fills alt1/alt2/alt3 via the category/inflector
     registry, and writes the result back to chords.csv.
     """
-    run_gen(State.config.gen)
+    progress = load_progress()
+    try:
+        result = generate(State.config.gen, progress=progress, preserve_learned=preserve_learned)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    for change in result.changes:
+        typer.echo(change)
+    if result.learned_changes:
+        typer.echo("Learned mappings changing: " + ", ".join(result.learned_changes))
+    if dry_run:
+        typer.echo("Dry run: no files written.")
+        return
+    if result.learned_changes and not yes:
+        typer.confirm("Replace these learned mappings and relearn them?", abort=True)
+    write_chords(State.config.gen, result.chords)
+    if result.progress is not None and result.progress != progress:
+        save_progress(result.progress)
+
+
+@app.command()
+def analyze(
+    text: Path = typer.Argument(..., exists=True, dir_okay=False, readable=True, help="Local TXT, Markdown, or EPUB text."),
+    limit: int = typer.Option(20, "--limit", min=1, help="Maximum entries in each recommendation list."),
+    baseline_wpm: float | None = typer.Option(None, "--baseline-wpm", help="Ordinary typing WPM for estimated recall-cost comparisons."),
+):
+    """Report personal-text coverage and useful next forms without writing files."""
+    from chordgen.analysis import analyze_text, format_analysis
+    from chordgen.book import load_book
+
+    kind, layout = resolve_keyboard_layout(State.config) or ("standard", None)
+    try:
+        report = analyze_text(
+            load_book(text), load_file(State.config.gen.file), load_progress(),
+            keyboard_kind=kind, keyboard_layout=layout,
+            limit=limit, baseline_wpm=baseline_wpm,
+        )
+    except (ValueError, OSError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(format_analysis(report))
+
+
+@app.command()
+def check(
+    limit: int = typer.Option(10, "--limit", min=1, help="Maximum examples per diagnostic group."),
+):
+    """Check dictionary, layout, exports, and progress without changing files."""
+    from chordgen.check import format_check, run_check
+
+    report = run_check(State.config_path)
+    typer.echo(format_check(report, limit))
+    if report.has_errors:
+        raise typer.Exit(code=1)
+
+
+@app.command()
+def difficult(
+    limit: int = typer.Option(10, "--limit", min=1, help="Maximum forms per difficulty list."),
+):
+    """Show lapses and longest unassisted recalls without changing files."""
+    from chordgen.analysis import analyze_difficulty, format_difficulty
+    from chordgen.check import read_inputs
+
+    config, rows, progress, diagnostics = read_inputs(State.config_path)
+    for finding in diagnostics.findings:
+        typer.echo(f"[{finding.code}] {finding.message}")
+        for example in finding.examples[:limit]:
+            typer.echo(f"  {example}")
+        if len(finding.examples) > limit:
+            typer.echo(f"  ... {len(finding.examples) - limit} more")
+    if diagnostics.has_errors:
+        typer.echo("Difficulty analysis unavailable: invalid inputs. No files changed.")
+        raise typer.Exit(code=1)
+    resolved = resolve_keyboard_layout(config)
+    if resolved is None:
+        typer.echo("Identity comparison unavailable: keyboard layout could not be resolved. No files changed.")
+        raise typer.Exit(code=1)
+    kind, layout = resolved
+    try:
+        report = analyze_difficulty(
+            rows, progress, keyboard_kind=kind, keyboard_layout=layout,
+            leech_threshold=config.learn.leech_threshold,
+        )
+    except ValueError as exc:
+        typer.echo(f"{exc} No files changed.")
+        raise typer.Exit(code=1) from exc
+    typer.echo(format_difficulty(report, limit))
+    if report.invalid:
+        raise typer.Exit(code=1)
 
 
 @app.command()
@@ -215,7 +318,9 @@ def _is_complex_default(value: object) -> bool:
 
 
 @app.command()
-def learn():
+def learn(
+    recall: bool = typer.Option(False, "--recall", help="Hide upcoming words and measure unassisted prompt-to-completion recall."),
+):
     """Learn chords with spaced repetition.
 
     An interactive TUI that presents words one at a time. New words
@@ -223,8 +328,8 @@ def learn():
     once learned the chord is hidden and only revealed on a mistake.
 
     Backed by FSRS — each word is scheduled for review based on your
-    performance, with daily quotas for new words and reviews, per-word
-    speed grading, and automatic leech detection.
+    performance, with daily quotas for new words and reviews and per-word
+    speed grading. Use 'chordgen difficult' to inspect lapses and leeches.
 
     Press Ctrl+P to switch themes.
     """
@@ -234,6 +339,7 @@ def learn():
     app = LearnApp(
         chords,
         State.config.learn,
+        recall=recall,
         keyboard_layout=keyboard_layout,
         keyboard_kind=keyboard_kind,
         initial_theme=State.config.theme,
@@ -347,7 +453,7 @@ def add(
             "Words to add to chords.csv. For each word the command "
             "interactively shows collision-free chord options, "
             "auto-detects the category, and appends the row with "
-            "the chosen chord pinned (frequency left empty so future "
+            "the chosen chord pinned so future "
             "`chordgen gen` runs leave it alone). Alts are "
             "generated automatically from the category."
         ),
@@ -369,7 +475,7 @@ def add(
     collision-free chord options, auto-detects the category (with
     an override menu), validates a custom-typed chord through the
     same scorer the assigner uses, generates alts, and appends the
-    row with the chord pinned (``frequency`` empty) so future
+    row with ``pinned`` set to true so future
     ``chordgen gen`` runs leave it alone. The CSV is rewritten
     atomically after every accepted word.
     """
