@@ -26,3 +26,5 @@ devenv.local.yaml
 !/tests/test_analysis.py
 !/tests/test_check.py
 !/tests/test_difficult.py
+
+/blood/chordgen-blood

@@ -1,0 +1,130 @@
+namespace chordgen
+
+struct Args {
+    config: str
+    dry_run: bool = false
+    preserve: bool = false
+    yes: bool = false
+}
+
+priv fn arguments(args: [str], folder: str) -> Args fails { Invalid } {
+    let flags = Args { config: "$folder/config.yaml" }
+    let command = false
+    let i = 0u64
+    while i < args.len() {
+        match args[i] {
+            "gen" if !command => { command = true },
+            "--config" | "-c" => {
+                i += 1
+                if i == args.len() { fail Invalid { message: "Missing config path" } }
+                flags.config = args[i].clone()
+            },
+            "--dry-run" => { flags.dry_run = true },
+            "--preserve-learned" => { flags.preserve = true },
+            "--yes" | "-y" => { flags.yes = true },
+            _ => { fail Invalid { message: "Unexpected argument ${args[i]}" } },
+        }
+        i += 1
+    }
+    if !command { fail Invalid { message: "Expected gen command" } }
+    flags
+}
+
+priv fn expand(path: str, home: str) -> str {
+    if path.starts_with("~/") { return "$home${path[1..]}" }
+    path.clone()
+}
+
+priv fn diff(old: [Entry], new: [Entry]) -> str {
+    let log = ""
+    for i in 0..old.len() {
+        let parts = Vec.new<str>()
+        if old[i].chord != new[i].chord {
+            parts.push("chord: '${old[i].chord}' -> '${new[i].chord}'")
+        }
+        for j in 0..3 {
+            if old[i].alts[j] != new[i].alts[j] {
+                parts.push("alt${j+1}: '${old[i].alts[j]}' -> '${new[i].alts[j]}'")
+            }
+        }
+        if !parts.is_empty() {
+            let list = std.text.join(parts, ", ")
+            log.push("${new[i].word}: $list\n")
+        }
+    }
+    log
+}
+
+priv fn run_cli() needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock }
+    fails { Invalid, std.sys.IoError, std.Malformed, csv.Error, yaml.Error, std.json.Bad } {
+    let args = std.os.args()
+    if args.is_empty() || args.contains("--help") || args.contains("-h") {
+        std.sys.Stdio.write_out("Usage: chordgen-blood [-c CONFIG] gen [--dry-run] [--preserve-learned] [--yes|-y]\n")?
+        return
+    }
+    let .Some(home) = std.sys.Env.var("HOME") else { fail Invalid { message: "HOME is not set" } }
+    let folder = "$home/.config/chordgen"
+    let flags = arguments(args, folder)?
+    let cfg = settings(std.sys.Fs.read_text(expand(flags.config, home))?)?
+    let file = std.sys.Fs.resolve(expand(cfg.values.lookup("file") ?? "$folder/chords.csv", home))?
+    let board = layout(cfg)?
+    let original = std.sys.Fs.read(file)?
+    let data = read_csv(original)?
+    let prior = data.entries.clone()
+    let path = std.sys.Fs.resolve("$folder/progress.json")?
+    let raw = if std.sys.Fs.exists(path)? { std.sys.Fs.read_text(path)? } else { "{\"version\":4}" }
+    let state = progress(raw)?
+    let before = repertoire(prior, board)
+    let learned = reconcile(mut state, before)?
+    let preserve = Set.new<str>()
+    if flags.preserve {
+        for word in learned {
+            if before.lookup(word) is .Some(mapping) { let _ = preserve.insert(mapping.base.clone()) }
+        }
+    }
+    let log = apply_generation(cfg, board, preserve, mut data.entries)?
+    let after = repertoire(data.entries, board)
+    let changed = finish_progress(mut state, before, after, learned)?
+    std.sys.Stdio.write_out(log)?
+    std.sys.Stdio.write_out(diff(prior, data.entries))?
+    if !changed.is_empty() {
+        let list = std.text.join(changed, ", ")
+        std.sys.Stdio.write_out("Learned mappings changing: $list\n")?
+    }
+    if flags.dry_run {
+        std.sys.Stdio.write_out("Dry run: no files written.\n")?
+        return
+    }
+    if !changed.is_empty() && !flags.yes {
+        std.sys.Stdio.write_out("Replace these learned mappings and relearn them? [y/N] ")?
+        let buf = std.bytes.Bytes.new()
+        let _ = std.sys.Stdio.read_in(mut buf)?
+        let answer = std.text.lower(buf.to_str()?.trim())
+        if answer != "yes" && answer != "y" { fail Invalid { message: "Aborted." } }
+    }
+    let output = write_csv(data, cfg.flag("debug")?)
+    let updated = if state.dirty { save_text(mut state)? } else { "" }
+    std.sys.Stdio.write_out("Writing $file\n")?
+    save_generation(file, original, output, path, updated)?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let error = try {
+            run_cli()?
+            ""
+        } catch {
+            Invalid { message } => message,
+            std.sys.IoError { path, .. } => "I/O error at $path",
+            yaml.Error { line, col, .. } => "Invalid YAML at $line:$col",
+            std.json.Bad { at, expected, .. } => "Invalid JSON at $at, expected $expected",
+            std.Malformed { .. } => "Invalid UTF-8",
+            err => "Invalid CSV: $err",
+        }
+        if !error.is_empty() {
+            std.sys.Stdio.eprintln(error)
+            return 1
+        }
+        0
+    }
+}

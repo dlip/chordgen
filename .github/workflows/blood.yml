@@ -1,0 +1,36 @@
+name: Blood CLI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v3
+
+      - name: Install Blood 0.0.25
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-linux-x86_64.tar.gz -o blood.tar.gz
+          echo '0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84  blood.tar.gz' | sha256sum --check
+          mkdir toolchain
+          tar -xzf blood.tar.gz -C toolchain
+          echo "$RUNNER_TEMP/toolchain" >> "$GITHUB_PATH"
+
+      - name: Check native CLI
+        working-directory: blood
+        run: |
+          blood pkg fetch
+          blood --frozen lint
+          blood --frozen test --release
+
+      - name: Compare standalone and Python generation
+        run: |
+          uv run --frozen --extra dev python -m nltk.downloader -q wordnet wordnet_ic sentiwordnet
+          uv run --frozen --extra dev pytest -q tests/test_blood.py

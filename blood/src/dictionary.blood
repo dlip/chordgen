@@ -1,0 +1,98 @@
+namespace chordgen
+
+struct Entry {
+    word: str
+    lower: str
+    chord: str
+    pinned: str
+    category: str
+    frequency: str
+    alts: Vec<str>
+    debug: str
+    extra: Vec<str>
+}
+
+struct Dictionary {
+    extra: Vec<str>
+    entries: Vec<Entry>
+}
+
+priv fn columns() -> Vec<str> {
+    ["word", "chord", "pinned", "category", "frequency", "alt1", "alt2", "alt3"]
+}
+
+priv fn read_csv(input: [u8]) -> Dictionary fails { Invalid, csv.Error, std.Malformed } {
+    let opts = csv.Options { strict_quotes: true }
+    let cursor = csv.Cursor.new(csv.bom_len(input), 1)
+    let rec = csv.OwnedRecord.new()
+    let header = Vec.new<str>()
+    let canonical = columns()
+    let data = Dictionary { extra: [], entries: [] }
+    while cursor.next_record(input, opts, mut rec)?.is_some() {
+        if rec.is_empty() || (rec.len() == 1 && rec.field(0).len() == 0) { continue }
+        if header.is_empty() {
+            for i in 0..rec.len() {
+                let name = std.text.from_utf8_slice(rec.field(i))?
+                if header.contains(name) { fail Invalid { message: "Duplicate CSV header $name" } }
+                if !canonical.contains(name) && name != "debug" && name != "options" {
+                    data.extra.push(name.clone())
+                }
+                header.push(move name)
+            }
+            if !header.contains("word") { fail Invalid { message: "Missing word column" } }
+            continue
+        }
+        if rec.len() > header.len() { fail Invalid { message: "Too many CSV fields" } }
+        let cells = Map.new<str,str>()
+        for i in 0..rec.len() { cells.insert(header[i].clone(), std.text.from_utf8_slice(rec.field(i))?) }
+        let word = cells.lookup("word") ?? ""
+        let chord = cells.lookup("chord") ?? ""
+        let frequency = cells.lookup("frequency") ?? ""
+        let pinned = std.text.lower((cells.lookup("pinned") ?? "").trim())
+        if !header.contains("pinned") {
+            pinned = if !chord.is_empty() && frequency.is_empty() { "true" } else { "false" }
+        }
+        let extra = Vec.new<str>()
+        for key in data.extra { extra.push(cells.lookup(key) ?? "") }
+        let lower = std.text.lower(word)
+        data.entries.push(Entry {
+            word, lower, chord, pinned, frequency, extra,
+            category: cells.lookup("category") ?? "",
+            alts: [cells.lookup("alt1") ?? "", cells.lookup("alt2") ?? "", cells.lookup("alt3") ?? ""],
+            debug: cells.lookup("debug") ?? ""
+        })
+    }
+    if data.entries.is_empty() { fail Invalid { message: "No rows found in chords file" } }
+    data
+}
+
+priv fn emit_row(mut out: std.bytes.Bytes, fields: [str]) {
+    for i in 0..fields.len() {
+        if i > 0 { out.push_byte(',') }
+        csv.write_field(mut out, fields[i], csv.Options {})
+    }
+    out.push_byte('\n')
+}
+
+priv fn write_csv(data: Dictionary, debug: bool) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let header = columns()
+    header.append_cloned(data.extra)
+    if debug { header.push("debug") }
+    emit_row(mut out, header)
+    for row in data.entries {
+        let fields: Vec<str> = [row.word.clone(), row.chord.clone(), row.pinned.clone(),
+                               row.category.clone(), row.frequency.clone()]
+        fields.append_cloned(row.alts)
+        fields.append_cloned(row.extra)
+        if debug { fields.push(row.debug.clone()) }
+        emit_row(mut out, fields)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+test "quoted CSV and legacy pins" {
+    let data = read_csv("word,chord,frequency,note\r\nI,i,,\"line, one\"\r\n")?
+    let result = write_csv(data, false)
+    assert std.text.from_utf8_slice(result)?.ends_with("I,i,true,,,,,,\"line, one\"\n")
+}

@@ -1,0 +1,106 @@
+# chordgen-blood
+
+`chordgen-blood gen` generates chords and English alt forms in a single
+executable. On a 2,000-word dictionary it finished in **37.4 ms**, about
+**349× faster than Python**. Both CLIs produced byte-identical
+`chords.csv` and `progress.json` files.
+
+## Build and run
+
+Run these commands from the `blood/` directory. The first build fetches the
+CSV and YAML packages pinned in [package.lock](package.lock).
+
+```sh
+blood build --release -o chordgen-blood
+./chordgen-blood gen --dry-run
+./chordgen-blood gen --preserve-learned
+```
+
+The first command after the build previews changes without writing files.
+The second updates the CSV while keeping learned chords and their alt slots.
+Plain `gen` asks before replacing learned mappings. Use `--yes` or `-y` to
+accept those changes automatically.
+
+The CLI reads `~/.config/chordgen/config.yaml` and uses `gen.file` for the
+dictionary. Select another config with `-c` or `--config`. **Progress always
+comes from `~/.config/chordgen/progress.json`**, even with a custom config.
+
+The CLI follows symlinks and preserves each file's Unix permission bits.
+If progress changes, it stages both outputs before replacing either file.
+If the progress rename fails, it restores the original CSV. If restoration
+also fails, the error names the recovery copy. A crash between renames can
+still interrupt the update.
+
+This port covers `gen` only. Use the Python CLI for `setup`, `output`, and
+other commands. See the [generation guide](../docs/commands/gen.md) for
+configuration and assignment behavior.
+
+## Performance
+
+| Implementation | Median runtime | Peak memory | Installed size |
+| --- | ---: | ---: | ---: |
+| Python and SciPy | 13.04 s | 5,358 MiB | 297.88 MiB |
+| Standalone Blood | 37.4 ms | 11.2 MiB | 1.17 MiB |
+
+The standalone install was **99.6% smaller** than the Python install.
+
+### How we measured
+
+- **Environment** — Linux x86-64, Intel Core i7-12700H, CPython 3.11.14,
+  Blood 0.0.25 release builds, and `OPENBLAS_NUM_THREADS=1`. The Python
+  baseline was Chordgen 2.4.0 at `e634804`.
+- **Runtime** — Median wall time of three fresh processes per implementation,
+  rotating their order each round. Each run started from identical copies of
+  the config, dictionary, and progress, with language data already downloaded.
+  Timing included startup, generation, and writes via `gen --yes`. Builds
+  and input restoration were excluded.
+- **Memory** — Peak sampled proportional set size (PSS) across the process
+  tree in a separate run. Sampling intervals were 50 ms for Python
+  and 5 ms for standalone Blood. Short peaks may be missed.
+- **Size** — File sizes in a fresh Python environment with production
+  dependencies versus the standalone release executable. The Python
+  interpreter, external language data, and system libraries were excluded.
+  The Linux executable uses system glibc.
+
+These results describe one workload. Word lengths, keyboard constraints,
+assignment tiers, and Python worker startup can all affect the speedup.
+
+## What changed
+
+Blood prunes invalid chord prefixes during scoring and uses sparse
+minimum-cost matching to assign chords. It pools frequency weights across
+covered forms, respects priority tiers, and retries words whose base form
+didn't receive a chord.
+
+The standalone CLI reads the files, generates alt forms, and manages
+learning progress in the same process. It embeds keyboard layouts and
+English inflection tables and passes rows directly to the matcher. It
+runs without Python, SciPy, NLTK, or a separate language data directory.
+
+## Compatibility and tests
+
+The standalone and Python outputs also matched byte for byte after clearing
+unpinned chords and alts, and on a directional keyboard with debug output
+and `--preserve-learned`. A separate check compared 29,169 words as nouns,
+verbs, and adjectives. All 87,507 inflection checks matched. The native
+rules are an independent implementation, so preview unfamiliar dictionaries
+with `--dry-run`.
+
+Run the same native checks as CI from this directory.
+
+```sh
+blood pkg fetch
+blood --frozen lint
+blood --frozen test --release
+```
+
+Run the [CLI comparison tests](../tests/test_blood.py) from the repository root.
+
+```sh
+uv run --extra dev pytest tests/test_blood.py
+```
+
+Normal builds use [checked-in tables](src/tables.blood). After changing
+keyboard layouts, defaults, or inflection data, run `uv run blood/tables.py`
+from the repository root and rebuild. Include [NOTICE](NOTICE) when
+distributing the binary.

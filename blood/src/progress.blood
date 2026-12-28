@@ -1,0 +1,145 @@
+namespace chordgen
+
+struct Mapping { base: str, hash: str }
+struct Progress {
+    root: Map<str,std.json.Value>
+    cards: Map<str,Map<str,std.json.Value>>
+    dirty: bool = false
+    reset: bool = false
+}
+
+priv fn quoted_array(items: [str]) -> str {
+    let parts = Vec.new<str>()
+    for item in items { parts.push(std.json.encode(item)) }
+    let joined = std.text.join(parts, ", ")
+    "[$joined]"
+}
+
+// Match json.dumps(..., ensure_ascii=False), including spaces in arrays.
+priv fn add_mapping(mut result: Map<str,Mapping>, mut seen: Set<str>, row: Entry, word: str, slot: u64, suffix: str) {
+    // Deduplicate case-insensitively, but FSRS keys retain the original spelling.
+    if word.is_empty() || !seen.insert(std.text.lower(word)) { return }
+    let chord = characters(row.chord)
+    chord.sort()
+    let payload = "[${std.json.encode(word)}, ${std.json.encode(row.word)}, ${quoted_array(chord)}, $slot, $suffix]"
+    let hash = std.enc.hex_32(std.crypto.sha256(payload))
+    result.insert(word.clone(), Mapping { base: row.lower.clone(), hash })
+}
+
+priv fn repertoire(entries: [Entry], board: Layout) -> Map<str,Mapping> {
+    let lines = Vec.new<str>()
+    for line in board.rows { lines.push(quoted_array(line)) }
+    let layout_text = std.text.join(lines, ", ")
+    let suffix = "${std.json.encode(board.kind)}, [$layout_text]"
+    let result = Map.new<str,Mapping>()
+    let seen = Set.new<str>()
+    // Primary mappings take precedence over every alt, regardless of CSV order.
+    for row in entries {
+        if row.category != "contraction" && !row.chord.is_empty() {
+            add_mapping(mut result, mut seen, row, row.word, 0, suffix)
+        }
+    }
+    for row in entries {
+        if row.category == "contraction" || row.chord.is_empty() { continue }
+        for i in 0..3 { add_mapping(mut result, mut seen, row, row.alts[i].trim(), i+1, suffix) }
+    }
+    result
+}
+
+priv fn progress(text: str) -> Progress needs { std.sys.Clock } fails { Invalid, std.json.Bad } {
+    let root = std.json.decode<Map<str,std.json.Value>>(text)?
+    let version = (root.lookup("version") ?? .Null).as_u64() ?? 0
+    if version < 2 || version > 4 { fail Invalid { message: "Unknown progress version" } }
+    let words = (root.lookup("words") ?? std.json.Value.parse("{}")?).encode()
+    let cards = std.json.decode<Map<str,Map<str,std.json.Value>>>(words)?
+    let empty = std.json.Value.parse("[]")?
+    if version < 4 {
+        root.insert("version", std.json.Value.from_u64(4))
+        root.insert("speed_samples", empty.clone())
+        let names = cards.keys()
+        for word in names {
+            if cards.lookup(word) is .Some(card) {
+                card.insert("wpm_ewma", .Null)
+                if !card.contains("lapses") { card.insert("lapses", std.json.Value.from_u64(0)) }
+                if !card.contains("last_seen_date") { card.insert("last_seen_date", .Null) }
+                cards.insert(word.clone(), move card)
+            }
+        }
+    }
+    if !root.contains("daily") {
+        let today = std.time.format_date(std.time.civil_from_days(std.time.wall_ns() / 86400000000000))
+        let daily = "{\"date\":\"$today\",\"new_count\":0,\"review_count\":0}"
+        root.insert("daily", std.json.Value.parse(daily)?)
+    }
+    for name in ["speed_samples", "recall_speed_samples"] {
+        if !root.contains(name) { root.insert(name.clone(), empty.clone()) }
+    }
+    Progress { root, cards }
+}
+
+priv fn reconcile(mut state: Progress, mappings: Map<str,Mapping>) -> Vec<str>
+    needs { std.sys.Stdio } fails { Invalid } {
+    let learned = Vec.new<str>()
+    let bound = 0u64
+    let names = state.cards.keys()
+    for word in names {
+        let .Some(mapping) = mappings.lookup(word) else { continue }
+        let .Some(entry) = state.cards.lookup(word) else { continue }
+        let old = (entry.lookup("mapping") ?? .Null).as_str() ?? ""
+        if old.is_empty() {
+            entry.insert("mapping", .Str(mapping.hash.clone()))
+            state.cards.insert(word.clone(), entry.clone())
+            state.dirty = true
+            bound += 1
+        } else if old != mapping.hash {
+            let _ = state.cards.shift_remove(word)
+            state.reset = true
+            state.dirty = true
+            std.sys.Stdio.eprintln("Changed mapping needs relearning: $word")
+            continue
+        }
+        let card = entry.lookup("card") ?? .Null
+        let value = card.get("state") ?? .Null
+        let number = value.as_u64() ?? (std.num.parse_u64((value.as_str() ?? "").trim()) ?? 0)
+        // FSRS encodes Learning, Review and Relearning as 1, 2 and 3.
+        if number < 1 || number > 3 { fail Invalid { message: "Invalid card state for $word" } }
+        if number == 2 { learned.push(word.clone()) }
+    }
+    if bound > 0 { std.sys.Stdio.eprintln("Binding $bound legacy cards to current mappings.") }
+    learned
+}
+
+priv fn save_text(mut state: Progress) -> str fails { std.json.Bad } {
+    if state.reset {
+        for name in ["speed_samples", "recall_speed_samples"] {
+            state.root.insert(name.clone(), std.json.Value.parse("[]")?)
+        }
+    }
+    state.root.insert("words", std.json.Value.parse(std.json.encode(state.cards))?)
+    std.json.format_pretty_with(std.json.encode(state.root), escape_non_ascii: true)?
+}
+
+priv fn finish_progress(mut state: Progress, before: Map<str,Mapping>, after: Map<str,Mapping>,
+                        learned: [str]) -> Vec<str> needs { std.sys.Stdio } fails { Invalid } {
+    let changes = Vec.new<str>()
+    for word in learned {
+        let .Some(prior) = before.lookup(word) else { continue }
+        if after.lookup(word) is .Some(current) {
+            if prior.hash == current.hash { continue }
+        }
+        changes.push(word.clone())
+    }
+    changes.sort()
+    let _ = reconcile(mut state, after)?
+    for word in before.keys_view() {
+        if after.contains(word) { continue }
+        if state.cards.shift_remove(word).is_some() { state.dirty = true }
+        state.reset = true
+    }
+    if state.reset {
+        for name in ["speed_samples", "recall_speed_samples"] {
+            if (state.root.lookup(name) ?? .Null).len() > 0 { state.dirty = true }
+        }
+    }
+    changes
+}

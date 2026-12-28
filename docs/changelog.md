@@ -39,6 +39,12 @@
   `chords.csv` but are skipped during `chordgen gen` scoring and chord
   assignment, so they won't consume chord keys or produce "unable to
   find options" warnings. Matching is case-insensitive.
+- Add [`chordgen-blood gen`](commands/gen.md#standalone-blood-cli), a standalone
+  generator that uses the existing config, dictionary, and learning progress
+  without requiring Python at runtime. It supports both keyboard types,
+  dry runs, and preserving learned mappings.
+- Preserve symlinks and Unix file permissions in the Blood CLI. Stage both
+  outputs before saving and restore the CSV if replacing progress fails.
 
 ## v2.3.0
 

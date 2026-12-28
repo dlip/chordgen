@@ -22,7 +22,45 @@ the current dictionary with a warning, retaining their existing FSRS state.
 A dry run performs that binding only in memory. Reordering the letters of a
 chord or editing unrelated dictionary rows does not invalidate mastery.
 
-The pipeline runs in three phases:
+## Standalone Blood CLI
+
+Build the standalone command from the repository root with Blood 0.0.25.
+The first build fetches the CSV and YAML packages pinned in
+`blood/package.lock`.
+
+```sh
+(cd blood && blood build --release -o chordgen-blood)
+./blood/chordgen-blood gen --dry-run
+./blood/chordgen-blood -c ~/.config/chordgen/config.yaml gen --preserve-learned
+```
+
+The executable implements `gen` only. It reads the same config and CSV
+as the Python CLI, uses `~/.config/chordgen/progress.json` for learned
+mappings, and supports `--dry-run`, `--preserve-learned`, and `--yes`.
+Run `chordgen setup` from the Python package if you need initial files.
+
+The Blood CLI follows symlinks and preserves Unix file permissions. When
+progress changes, it prepares both files before replacing either one. If
+replacing progress fails, it restores the original CSV. A crash between
+the two replacements can still interrupt the update.
+
+The release binary contains keyboard layouts, English inflection rules,
+and exception tables. It runs without Python, NLTK, or a language data
+directory. Inflection is a separate implementation, so preview changes
+on new dictionaries, especially unusual spellings or compound words.
+The native reader validates generation settings and stops on unreadable
+or unsupported progress data. It does not validate unrelated config
+sections. Keep `blood/NOTICE` with distributed binaries.
+
+Run `(cd blood && blood test --release)` for the native tests. Maintainers
+can refresh the embedded tables from the project's locked Python dependencies
+with `uv run blood/tables.py` after changing defaults, layouts, or inflection
+data. Normal builds use the checked-in tables.
+
+## Generation steps
+
+The Python pipeline runs in three phases. The standalone Blood CLI
+generates alts before scoring. Both assign chords after generating alts.
 
 1.  **Score** — for each word, enumerate every chord that keeps the
     first letter and preserves left-to-right order, then score each

@@ -1,0 +1,179 @@
+namespace chordgen
+
+priv fn canonical_key(chord: str) -> str {
+    let letters = characters(chord)
+    letters.sort()
+    std.text.join(letters, "")
+}
+
+priv fn decimal(value: f64, places: u8) -> str {
+    let text = ""
+    std.text.push_f64_ties_even(mut text, value, places)
+    text
+}
+
+priv fn debug_pick(pick: Pick) -> str {
+    let weight = decimal(pick.weight ?? 0.0, 3)
+    if pick.chord.is_empty() { return "unmatched w=$weight" }
+    let items = Vec.new<str>()
+    for c in pick.candidates { items.push("${c.chord}:${c.score}") }
+    let list = std.text.join(items, " ")
+    "w=$weight pick=${pick.chord}:${pick.score} cands=[$list]"
+}
+
+priv fn fill_alts(cfg: Settings, en: English, mut entry: Entry) fails { Invalid } {
+    let path = "alts.${entry.category}"
+    if cfg.flag("alts.overwrite")? { entry.alts = ["", "", ""] }
+    if !cfg.lists.contains("$path.forms") || !cfg.flag("$path.enabled")? { return }
+    if !is_base(en, entry.lower, entry.category) { return }
+    let forms = cfg.list("$path.forms")
+    let word = if entry.category == "noun" || entry.category == "adjective" { entry.word.clone() } else { entry.lower.clone() }
+    for i in 0..forms.len() {
+        if !entry.alts[i].is_empty() { continue }
+        let alt = inflect(en, word, entry.category, forms[i])
+        if std.text.lower(alt) != entry.lower { entry.alts[i] = alt }
+    }
+}
+
+priv fn request_for(cfg: Settings, board: Layout) -> Request fails { Invalid } {
+    let tiers = Vec.new<u64>()
+    let previous = 0u64
+    for value in cfg.list("assignment.priority_tiers") {
+        let cutoff = try { std.num.parse_u64(value)? } catch {
+            _ => { fail Invalid { message: "Invalid priority tier $value" } }
+        }
+        if cutoff <= previous { fail Invalid { message: "Tier cutoffs must increase from zero" } }
+        previous = cutoff
+        tiers.push(cutoff)
+    }
+    Request {
+        keyboard: board.keyboard.clone(), tiers,
+        minimum: std.num.max(0, cfg.integer("min_chord_length")?).to_u64(),
+        penalty: cfg.number("assignment.unmatched_penalty")?,
+        debug: cfg.flag("debug")?, reserved: [], rows: []
+    }
+}
+
+priv fn apply_generation(cfg: Settings, board: Layout, preserve: Set<str>, mut entries: Vec<Entry>) -> str
+    fails { Invalid, std.json.Bad } {
+    let req = request_for(cfg, board)?
+    let en = english()?
+    let ignored = Set.new<str>()
+    for w in cfg.list("ignore_words") { let _ = ignored.insert(std.text.lower(w)) }
+    let ids = Map.new<str,u64>()
+    for i in 0..board.keyboard.keys.len() { ids.insert(board.keyboard.keys[i].name.clone(), i) }
+    let owners = Map.new<str,str>()
+    let index = Map.new<str,u64>()
+    let positions = Vec.new<u64>()
+    let minimum = std.num.max(0, cfg.integer("min_word_length")?).to_u64()
+    let floor = cfg.number("assignment.min_frequency_weight")?
+    let exponent = cfg.number("assignment.frequency_exponent")?
+    if exponent <= 0.0 { fail Invalid { message: "frequency_exponent must be positive" } }
+    let log = ""
+    for i in 0..entries.len() {
+        let word = entries[i].lower.clone()
+        let keep = preserve.contains(word)
+        if ignored.contains(word) {
+            if keep { fail Invalid { message: "Cannot preserve ignored learned word $word" } }
+            entries[i].chord = ""
+            entries[i].alts = ["", "", ""]
+            entries[i].debug = ""
+            continue
+        }
+        let protected = entries[i].pinned == "true" || keep
+        let pinned = protected && !entries[i].chord.is_empty()
+        if !protected { fill_alts(cfg, en, mut entries[i])? }
+        if pinned {
+            let key = canonical_key(entries[i].chord)
+            if owners.contains(key) { fail Invalid { message: "Reserved chord for $word already pinned" } }
+            owners.insert(key.clone(), word.clone())
+            req.reserved.push(move key)
+        } else { entries[i].chord = "" }
+        if index.contains(word) {
+            log.push("Ignored duplicate $word\n")
+            continue
+        }
+        index.insert(word.clone(), positions.len())
+        positions.push(i)
+        let eligible = !pinned && (entries[i].category == "contraction" || characters(entries[i].word).len() >= minimum)
+        let letters = Vec.new<u64>()
+        if eligible {
+            for ch in characters(word) {
+                let key = cfg.replacements.lookup(ch) ?? ch.clone()
+                letters.push(ids.lookup(key) ?? ids.len())
+            }
+        }
+        let freq = std.num.parse_f64(entries[i].frequency.trim()) ?? floor
+        let utility = std.f64.pow(std.num.max(freq, floor), exponent)
+        if !std.f64.is_finite(utility) { fail Invalid { message: "Invalid frequency weight for $word" } }
+        req.rows.push(Row { letters, utility, eligible, pinned, alts: [] })
+    }
+    for i in 0..positions.len() {
+        let row: view Entry = entries[positions[i]]
+        if !(req.rows[i].eligible || req.rows[i].pinned) || !is_base(en, row.lower, row.category) { continue }
+        let names = Vec.new<str>()
+        for alt in row.alts {
+            let name = std.text.lower(alt.trim())
+            if !name.is_empty() && name != row.lower && !names.contains(name) { names.push(name) }
+        }
+        names.sort()
+        for name in names {
+            if index.lookup(name) is .Some(j) { req.rows[i].alts.push(j) }
+        }
+    }
+    let result = generate(req)
+    let assigned = Vec.new<bool>()
+    for i in 0..positions.len() {
+        let pos = positions[i]
+        let pick: view Pick = result.picks[i]
+        if !pick.chord.is_empty() {
+            entries[pos].chord = pick.chord.clone()
+            let key = canonical_key(pick.chord)
+            if owners.contains(key) { fail Invalid { message: "Duplicate chord $key" } }
+            owners.insert(key, entries[pos].lower.clone())
+        }
+        assigned.push(!entries[pos].chord.is_empty())
+        if req.debug && pick.weight.is_some() { entries[pos].debug = debug_pick(pick) }
+    }
+    log.push(diagnostics(req, result, entries, positions, owners, assigned))
+    log
+}
+
+priv fn diagnostics(req: Request, result: Result, entries: [Entry], positions: [u64],
+                    owners: Map<str,str>, assigned: [bool]) -> str {
+    let log = ""
+    let total = 0.0f64
+    for t in result.tiers {
+        let label = if t.recovery { "Recovery" } else { "Tier" }
+        log.push("$label ${t.number}/${req.tiers.len()+1} (n=${t.size}): ${t.matched} matched, ${t.size-t.matched} unmatched, cost=${decimal(t.cost,1)}\n")
+        total += t.cost
+    }
+    let covered = coverage(req.rows, assigned)
+    let missing = Vec.new<str>()
+    let skipped = Vec.new<str>()
+    for i in 0..positions.len() {
+        if !req.rows[i].eligible || assigned[i] { continue }
+        let word = entries[positions[i]].lower.clone()
+        if covered[i] {
+            skipped.push(word)
+            continue
+        }
+        let blocked = Vec.new<str>()
+        for c in result.picks[i].candidates {
+            if owners.lookup(c.key) is .Some(holder) { blocked.push("${c.chord} -> $holder") }
+            else { blocked.push("${c.chord} (free?)") }
+        }
+        let list = std.text.join(blocked, ", ")
+        missing.push(if blocked.is_empty() { "  $word: (no candidates)" } else { "  $word: blocked by [$list]" })
+    }
+    if !missing.is_empty() {
+        log.push("Unable to find any options for ${missing.len()} words:\n")
+        for line in missing { log.push("$line\n") }
+    }
+    if !skipped.is_empty() {
+        let list = std.text.join(skipped, ", ")
+        log.push("Skipped ${skipped.len()} words already reachable as alts of other rows: $list\n")
+    }
+    log.push("Cost: ${decimal(total,1)}\n")
+    log
+}

@@ -1,0 +1,8 @@
+Package {
+    name: "chordgen-blood"
+    entry: "chordgen.main"
+    deps: [
+        Dep { name: "yaml", source: .Blood }
+        Dep { name: "csv", source: .Blood }
+    ]
+}

@@ -1,0 +1,118 @@
+namespace chordgen
+
+struct Key {
+    name: str
+    effort: i64
+    row: u64
+    column: u64
+    finger: u64
+    hand: u64
+    direction: str
+    banned: Vec<u64>
+}
+
+struct Keyboard {
+    keys: Vec<Key>
+    directional: bool
+    same_column: i64
+    same_row: i64
+    scissor: i64
+    change: i64
+}
+
+struct Candidate {
+    chord: str
+    score: i64
+    key: str
+    order: u64
+}
+
+priv fn adjacent(a: u64, b: u64) -> bool {
+    a + 1 == b || b + 1 == a
+}
+
+// Reject impossible prefixes early. None of these conflicts can be
+// resolved by adding another key.
+priv fn extra_cost(kb: Keyboard, pressed: [u64], next: u64) -> Option<i64> {
+    if next >= kb.keys.len() { return .None }
+    let key: view Key = kb.keys[next]
+    let total = key.effort
+    let same_hand = false
+    let same_direction = false
+    for index in pressed {
+        if index == next || key.banned.contains(index) { return .None }
+        let other: view Key = kb.keys[index]
+        if kb.directional {
+            if other.finger == key.finger { return .None }
+            if other.hand == key.hand {
+                same_hand = true
+                if other.direction == key.direction { same_direction = true }
+            }
+        } else {
+            if key.column == other.column && key.row < 3 && other.row < 3 {
+                if !adjacent(key.row, other.row) || kb.same_column == -1 { return .None }
+                total += kb.same_column
+            }
+            if key.row == other.row && key.finger == other.finger && adjacent(key.column, other.column) {
+                if kb.same_row == -1 { return .None }
+                total += kb.same_row
+            }
+        }
+    }
+    if same_hand && !same_direction {
+        if kb.change == -1 { return .None }
+        total += kb.change
+    }
+    .Some(total)
+}
+
+priv fn emit_candidate(kb: Keyboard, pressed: [u64], cost: i64, mut out: Vec<Candidate>) {
+    let top = [0i64, 0i64]
+    let bottom = [0i64, 0i64]
+    let chord = ""
+    let indices = Vec.new<u64>()
+    for index in pressed {
+        let key: view Key = kb.keys[index]
+        if key.row == 0 { top[key.hand] += 1 }
+        if key.row == 2 { bottom[key.hand] += 1 }
+        chord.push(key.name)
+        indices.push(index)
+    }
+    let scissors = std.num.min(top[0], bottom[0]) + std.num.min(top[1], bottom[1])
+    if scissors > 0 && kb.scissor == -1 { return }
+    let score = cost + scissors * kb.scissor
+    if score == -1 { return }
+    // The host numbers keys in Unicode order.
+    indices.sort()
+    let key = ""
+    for index in indices { key.push(kb.keys[index].name) }
+    let order = out.len()
+    out.push(Candidate { chord, score, key, order })
+}
+
+// Include before excluding to preserve the original order for score ties.
+// Recurse only on inclusion, so depth is bounded by the keyboard size.
+priv fn extend(kb: Keyboard, letters: [u64], minimum: u64, cost: i64,
+               mut pressed: Vec<u64>, mut out: Vec<Candidate>) {
+    for i in 0..letters.len() {
+        if pressed.is_empty() && i != 0 { break }
+        if extra_cost(kb, pressed, letters[i]) is .Some(delta) {
+            pressed.push(letters[i])
+            extend(kb, letters[i + 1..], minimum, cost + delta, mut pressed, mut out)
+            pressed.truncate(pressed.len() - 1)
+        }
+    }
+    if !pressed.is_empty() && pressed.len() >= minimum {
+        emit_candidate(kb, pressed, cost, mut out)
+    }
+}
+
+priv fn score(kb: Keyboard, letters: [u64], minimum: u64) -> Vec<Candidate> {
+    let out = Vec.new<Candidate>()
+    let pressed = Vec.new<u64>()
+    extend(kb, letters, minimum, 0, mut pressed, mut out)
+    out.sort_by { a, b =>
+        if a.score == b.score { a.order.cmp(b.order) } else { a.score.cmp(b.score) }
+    }
+    out
+}

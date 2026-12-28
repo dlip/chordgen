@@ -1,0 +1,90 @@
+namespace chordgen
+
+// Create files privately, then restore the destination's exact permission bits
+// after writing. The caller passes resolved paths so symlinks stay in place.
+priv fn stage(path: str, bytes: [u8]) -> std.path.OsPath
+    needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let mode = std.sys.Fs.stat(path)?.mode.to_u32() & 0o777
+    let file = std.sys.AtomicFile.create(path, 0o600)?
+    let (tmp, fd) = std.sys.AtomicFile.into_parts(move file)
+    errdefer discard_temp(tmp)
+    {
+        defer std.sys.Fs.close(move fd)?
+        std.sys.Fs.write_all(fd, bytes)?
+        std.sys.set_file_mode(fd, mode)?
+        std.sys.Fs.sync(fd, .Ordered)?
+    }
+    tmp
+}
+
+priv fn discard_temp(path: std.path.OsPath) needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        std.sys.Fs.remove_os(path)?
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => { return },
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("Could not remove temporary file ${path.display_safe()}"),
+    }
+}
+
+priv fn publish_pair(csv: std.path.OsPath, dictionary: std.path.OsPath,
+                     cards: std.path.OsPath, progress: std.path.OsPath, backup: std.path.OsPath)
+    needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, Invalid } {
+    try {
+        std.sys.Fs.rename_os(csv, dictionary)?
+    } catch {
+        e => {
+            discard_temp(backup)
+            fail e
+        }
+    }
+    try {
+        std.sys.Fs.rename_os(cards, progress)?
+    } catch {
+        e => {
+            if (try std.sys.Fs.rename_os(backup, dictionary)).is_err() {
+                fail Invalid { message: "Could not save progress or restore CSV. Original CSV saved at ${backup.display_safe()}" }
+            }
+            fail e
+        }
+    }
+    discard_temp(backup)
+}
+
+priv fn save_generation(file: str, original: [u8], output: [u8], path: str, updated: str)
+    needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, Invalid } {
+    let csv = stage(file, output)?
+    errdefer discard_temp(csv)
+    let dictionary = std.path.OsPath.from_str(file)
+    if updated.is_empty() {
+        std.sys.Fs.rename_os(csv, dictionary)?
+        return
+    }
+    // Both files must be ready before the first rename. A late failure of
+    // the second rename can still occur, so keep a staged copy for rollback.
+    let cards = stage(path, updated)?
+    errdefer discard_temp(cards)
+    let backup = stage(file, original)?
+    publish_pair(csv, dictionary, cards, std.path.OsPath.from_str(path), backup)?
+}
+
+test "failed progress rename rolls back the published dictionary" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.write_text("dictionary", "old")?
+        std.sys.write_text("backup", "old")?
+        std.sys.write_text("new", "replacement")?
+        std.sys.write_text("progress", "unchanged")?
+        let rejected = try {
+            publish_pair(std.path.OsPath.from_str("new"), std.path.OsPath.from_str("dictionary"),
+                         std.path.OsPath.from_str("missing"), std.path.OsPath.from_str("progress"),
+                         std.path.OsPath.from_str("backup"))?
+            false
+        } catch {
+            std.sys.IoError { kind: .NotFound, .. } => true,
+            _ => ?
+        }
+        assert rejected
+        assert std.sys.Fs.read_text("dictionary")? == "old"
+        assert std.sys.Fs.read_text("progress")? == "unchanged"
+        assert !std.sys.Fs.exists("backup")?
+    }
+}

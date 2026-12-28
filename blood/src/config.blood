@@ -1,0 +1,211 @@
+namespace chordgen
+
+struct Invalid { message: str }
+
+priv fn characters(s: str) -> Vec<str> {
+    let result = Vec.new<str>()
+    for ch in s.chars() {
+        let value = ""
+        std.text.push_char(mut value, ch)
+        result.push(move value)
+    }
+    result
+}
+
+struct Settings {
+    kinds: Map<str, yaml.NodeKind>
+    values: Map<str, str>
+    lists: Map<str, Vec<str>>
+    replacements: Map<str, str>
+}
+
+priv fn scalar(doc: yaml.Doc, id: yaml.NodeId) -> str fails { Invalid } {
+    let .Some(s) = doc.as_str(id) else { fail Invalid { message: "Expected a YAML scalar" } }
+    s
+}
+
+priv fn collect(doc: yaml.Doc, id: yaml.NodeId, path: str, mut cfg: Settings) fails { Invalid } {
+    if doc.kind(id) != .Map { fail Invalid { message: "Expected mapping at $path" } }
+    for i in 0..doc.pair_count(id) {
+        let .Some(k) = doc.at(id, i * 2) else { break }
+        let .Some(v) = doc.at(id, i * 2 + 1) else { break }
+        let name = scalar(doc, k)?
+        let key = if path.is_empty() { name.clone() } else { "$path.$name" }
+        // The embedded defaults define the shape of every setting except file.
+        let kind = doc.kind(v)
+        if key == "file" {
+            if kind != .Scalar || doc.is_null(v) || doc.as_bool(v).is_some() ||
+               doc.as_f64(v).is_some() || scalar(doc, v)?.trim().is_empty() {
+                fail Invalid { message: "Expected a file path at gen.file" }
+            }
+        } else if cfg.kinds.lookup(key) is .Some(expected) {
+            if kind != expected { fail Invalid { message: "Expected $expected at gen.$key" } }
+        } else {
+            cfg.kinds.insert(key.clone(), kind)
+        }
+        if path == "key_replacement" {
+            let target = scalar(doc, v)?
+            if characters(name).len() != 1 || characters(target).len() != 1 ||
+               name.trim().is_empty() || name != std.text.lower(name) ||
+               target != std.text.lower(target) || target == std.text.upper(target) {
+                fail Invalid { message: "Invalid key replacement $name" }
+            }
+            cfg.replacements.insert(name, target)
+        } else if kind == .Map {
+            collect(doc, v, key, mut cfg)?
+        } else if kind == .Seq {
+            let items = Vec.new<str>()
+            for j in 0..doc.child_count(v) {
+                if doc.at(v, j) is .Some(item) { items.push(scalar(doc, item)?) }
+            }
+            cfg.lists.insert(key, move items)
+        } else {
+            cfg.values.insert(key, scalar(doc, v)?)
+        }
+    }
+}
+
+priv fn settings(text: str) -> Settings fails { yaml.Error, Invalid, std.json.Bad } {
+    let cfg = Settings {
+        kinds: Map.new<str,yaml.NodeKind>(), values: Map.new<str,str>(),
+        lists: Map.new<str,Vec<str>>(), replacements: Map.new<str,str>()
+    }
+    let defaults = yaml.parse(defaults_data())?
+    if defaults.root_id() is .Some(root) { collect(defaults, root, "", mut cfg)? }
+    let doc = yaml.parse(text)?
+    if doc.root_id() is .Some(root) {
+        if doc.kind(root) != .Map { fail Invalid { message: "Expected a config mapping" } }
+        if doc.get(root, "gen") is .Some(id) { collect(doc, id, "", mut cfg)? }
+    }
+    let allowed = std.json.decode<Map<str,Vec<str>>>(forms_data())?
+    for name in allowed.keys_view() {
+        let path = "alts.$name"
+        let _ = cfg.flag("$path.enabled")?
+        let forms = cfg.list("$path.forms")
+        let valid = allowed.lookup(name) ?? []
+        if forms.len() > 3 { fail Invalid { message: "Too many forms for $path" } }
+        for form in forms {
+            if !valid.contains(form) { fail Invalid { message: "Invalid $name form $form" } }
+        }
+    }
+    cfg
+}
+
+fn Settings.value(cfg: Settings, key: str) -> str {
+    cfg.values.lookup(key) ?? ""
+}
+
+fn Settings.list(cfg: Settings, key: str) -> Vec<str> {
+    cfg.lists.lookup(key) ?? []
+}
+
+fn Settings.flag(cfg: Settings, key: str) -> bool fails { Invalid } {
+    match std.text.lower(cfg.value(key)) {
+        "true" | "yes" | "on" | "1" => true,
+        "false" | "no" | "off" | "0" => false,
+        _ => { fail Invalid { message: "Expected boolean at $key" } },
+    }
+}
+
+fn Settings.integer(cfg: Settings, key: str) -> i64 fails { Invalid } {
+    try { std.num.parse_i64(cfg.value(key))? } catch {
+        _ => { fail Invalid { message: "Expected integer at $key" } }
+    }
+}
+
+fn Settings.number(cfg: Settings, key: str) -> f64 fails { Invalid } {
+    try { std.num.parse_f64(cfg.value(key))? } catch {
+        _ => { fail Invalid { message: "Expected number at $key" } }
+    }
+}
+
+struct Layout {
+    kind: str
+    rows: Vec<Vec<str>>
+    keyboard: Keyboard
+}
+
+priv fn layout(cfg: Settings) -> Layout fails { Invalid, std.json.Bad } {
+    let kind = cfg.value("keyboard.type")
+    let directional = kind == "directional"
+    if !directional && kind != "standard" { fail Invalid { message: "Unknown keyboard $kind" } }
+    let path = "keyboard.$kind"
+    let name = cfg.value("$path.layout")
+    let layouts = std.json.decode<Map<str,Vec<str>>>(layouts_data())?
+    let lines = if name == "custom" { cfg.list("$path.custom_layout") } else { layouts.lookup(name) ?? [] }
+    let effort = cfg.list("$path.effort_map")
+    let fingers = std.json.decode<Vec<Vec<u64>>>(if directional { switches_data() } else { fingers_data() })?
+    let directions = std.json.decode<Vec<Vec<str>>>(directions_data())?
+    if lines.len() != fingers.len() || effort.len() != lines.len() {
+        fail Invalid { message: "Invalid layout or effort rows for $name" }
+    }
+    let rows = Vec.new<Vec<str>>()
+    let keys = Map.new<str,Key>()
+    for r in 0..lines.len() {
+        let line = characters(lines[r])
+        let half = effort[r].len()
+        let width = fingers[r].len() * (if directional { 2u64 } else { 1u64 })
+        if line.len() != width || half * 2 < width || !std.text.is_ascii(effort[r]) {
+            fail Invalid { message: "Invalid layout or effort width on row $r" }
+        }
+        for c in 0..width {
+            let hand = if c < width / 2 { 0u64 } else { 1u64 }
+            let mirror = if hand == 0 { c } else { width - 1 - c }
+            let e = effort[r].byte(if c < half { c } else { 2 * half - 1 - c })
+            let cost = if e >= '0' && e <= '9' { e.to_i64() - 48 } else { -1i64 }
+            let finger = fingers[r][if directional { mirror } else { c }]
+            if directional && hand == 1 && finger > 0 { finger += 5 }
+            let direction = if directional { directions[r][mirror].clone() } else { "" }
+            keys.insert(line[c].clone(), Key {
+                name: line[c].clone(), effort: cost, row: if directional { 0 } else { r },
+                column: c, finger, hand, direction, banned: []
+            })
+        }
+        rows.push(move line)
+    }
+    let bans = std.json.decode<Vec<Vec<Vec<u64>>>>(bans_data())?
+    let pairs = Vec.new<Vec<str>>()
+    let blocked = Set.new<str>()
+    if !directional {
+        for ban in bans {
+            for side in 0..2 {
+                let pair = Vec.new<str>()
+                for pos in ban {
+                    let c = if side == 0 { pos[1] } else { 11 - pos[1] }
+                    pair.push(rows[pos[0]][c].clone())
+                }
+                if pair[0] == pair[1] { let _ = blocked.insert(pair[0].clone()) }
+                pairs.push(move pair)
+            }
+        }
+    }
+    let names = Vec.new<str>()
+    for key in keys.keys_view() { if !blocked.contains(key) { names.push(key.clone()) } }
+    names.sort()
+    let ordered = Vec.new<Key>()
+    for key in names {
+        let .Some(item) = keys.remove(key) else { continue }
+        for pair in pairs {
+            if !pair.contains(key) { continue }
+            for j in 0..names.len() {
+                if names[j] != key && pair.contains(names[j]) { item.banned.push(j) }
+            }
+        }
+        ordered.push(move item)
+    }
+    let keyboard = Keyboard {
+        keys: ordered, directional,
+        same_column: cfg.integer("keyboard.standard.same_column_chord_penalty")?,
+        same_row: cfg.integer("keyboard.standard.same_row_chord_penalty")?,
+        scissor: cfg.integer("keyboard.standard.scissor_penalty")?,
+        change: cfg.integer("keyboard.directional.directional_change_penalty")?
+    }
+    Layout { kind, rows, keyboard }
+}
+
+test "read nested config and default qwerty" {
+    let cfg = settings("gen:\n  debug: true\n  ignore_words: [one, two]\n")?
+    assert cfg.flag("debug")?
+    assert cfg.list("ignore_words").len() == 2
+    assert layout(cfg)?.rows[0][1] == "q"
+}

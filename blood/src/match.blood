@@ -1,0 +1,114 @@
+namespace chordgen
+
+// Rectangular sparse shortest augmenting paths (LAPJVsp, see NOTICE).
+// Each row has a private slack edge, so an augmenting path always exists.
+@derive(Copy)
+struct Edge {
+    col: u64
+    cost: f64
+    candidate: u64
+}
+
+priv fn cheapest(touched: [u64], dist: [f64], seen: [bool]) -> Vec<u64> {
+    let frontier = Vec.new<u64>()
+    let best = std.f64.INFINITY
+    for j in touched {
+        if seen[j] || !std.f64.is_finite(dist[j]) || dist[j] > best { continue }
+        if dist[j] < best {
+            frontier.clear()
+            best = dist[j]
+        }
+        frontier.push(j)
+    }
+    frontier.sort()
+    frontier
+}
+
+priv fn matching(graph: [Vec<Edge>], columns: u64) -> Vec<u64> {
+    let free = graph.len()
+    let owner = Vec.filled(columns, free)
+    let chosen = Vec.filled(graph.len(), columns)
+    let price = Vec.filled(columns, 0.0f64)
+    let parent = Vec.filled(columns, 0u64)
+    let dist = Vec.filled(columns, std.f64.INFINITY)
+    let seen = Vec.filled(columns, false)
+    let touched = Vec.new<u64>()
+    let scanned = Vec.new<u64>()
+    for root in 0..graph.len() {
+        for j in touched {
+            dist[j] = std.f64.INFINITY
+            seen[j] = false
+        }
+        touched.clear()
+        scanned.clear()
+        for edge in graph[root] {
+            touched.push(edge.col)
+            dist[edge.col] = edge.cost - price[edge.col]
+            parent[edge.col] = root
+        }
+
+        // Visit equal-cost columns in CSR order, preferring a free column.
+        let frontier = Vec.new<u64>()
+        let target = columns
+        while target == columns {
+            if frontier.is_empty() {
+                frontier = cheapest(touched, dist, seen)
+                assert !frontier.is_empty()
+                for j in frontier {
+                    if owner[j] == free {
+                        target = j
+                        break
+                    }
+                    seen[j] = true
+                }
+                if target != columns { break }
+            }
+            let col = frontier[frontier.len() - 1]
+            frontier.truncate(frontier.len() - 1)
+            scanned.push(col)
+            let row = owner[col]
+            let offset = 0.0f64
+            for edge in graph[row] {
+                if edge.col == col {
+                    offset = edge.cost - price[col] - dist[col]
+                    break
+                }
+            }
+            for edge in graph[row] {
+                let j = edge.col
+                if seen[j] { continue }
+                let distance = edge.cost - price[j] - offset
+                if distance >= dist[j] { continue }
+                if dist[j] == std.f64.INFINITY { touched.push(j) }
+                dist[j] = distance
+                parent[j] = row
+                if distance == dist[col] {
+                    if owner[j] == free {
+                        target = j
+                        break
+                    }
+                    frontier.push(j)
+                    seen[j] = true
+                }
+            }
+        }
+        for j in scanned { price[j] += dist[j] - dist[target] }
+        while target != columns {
+            let row = parent[target]
+            owner[target] = row
+            let previous = chosen[row]
+            chosen[row] = target
+            target = previous
+        }
+    }
+    chosen
+}
+
+test "reassign an earlier word to minimize weighted cost" {
+    let graph: Vec<Vec<Edge>> = [
+        [Edge { col: 0, cost: 1.0, candidate: 0 }, Edge { col: 1, cost: 3.0, candidate: 1 }],
+        [Edge { col: 0, cost: 1.0, candidate: 0 }, Edge { col: 2, cost: 8.0, candidate: 1 }],
+    ]
+    let result = matching(graph, 3)
+    assert result[0] == 1 && result[1] == 0
+}

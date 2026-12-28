@@ -1,0 +1,180 @@
+namespace chordgen
+
+struct Request {
+    keyboard: Keyboard
+    minimum: u64
+    tiers: Vec<u64>
+    penalty: f64
+    reserved: Vec<str>
+    rows: Vec<Row>
+    debug: bool
+}
+
+struct Row {
+    letters: Vec<u64>
+    utility: f64
+    eligible: bool
+    pinned: bool
+    alts: Vec<u64>
+}
+
+struct Pick {
+    chord: str = ""
+    score: i64 = 0
+    weight: Option<f64> = .None
+    candidates: Vec<Candidate> = []
+}
+
+@derive(Copy)
+struct Tier {
+    recovery: bool
+    number: u64
+    size: u64
+    matched: u64
+    cost: f64
+}
+
+struct Result {
+    picks: Vec<Pick>
+    tiers: Vec<Tier>
+}
+
+struct Solver {
+    options: Vec<Vec<Candidate>>
+    reserved: Set<str>
+    assigned: Vec<bool>
+    result: Result
+}
+
+priv fn tier(req: Request, batch: [u64], number: u64, recovery: bool, mut solver: Solver) {
+    let columns = Map.new<str, u64>()
+    let graph = Vec.new<Vec<Edge>>()
+    for i in batch {
+        let weight = solver.result.picks[i].weight ?? 0.0
+        let edges = Vec.new<Edge>()
+        let used = Set.new<u64>()
+        for index in 0..solver.options[i].len() {
+            let candidate: view Candidate = solver.options[i][index]
+            if solver.reserved.contains(candidate.key) { continue }
+            if req.debug && solver.result.picks[i].candidates.len() < 4 {
+                solver.result.picks[i].candidates.push(candidate.to_owned())
+            }
+            let col = columns.lookup(candidate.key) ?? columns.len()
+            if col == columns.len() { columns.insert(candidate.key.clone(), col) }
+            // Options are score ordered. Only the first spelling of a key wins.
+            if used.insert(col) {
+                let cost = candidate.score.to_f64() * weight + 1e-9
+                edges.push(Edge { col, cost, candidate: index })
+            }
+        }
+        edges.sort_by { a, b => a.col.cmp(b.col) }
+        graph.push(move edges)
+    }
+    for r in 0..batch.len() {
+        let cost = req.penalty * (solver.result.picks[batch[r]].weight ?? 0.0) + 1e-9
+        graph[r].push(Edge { col: columns.len() + r, cost, candidate: 0 })
+    }
+    let chosen = matching(graph, columns.len() + batch.len())
+    let matched = 0u64
+    let cost = 0.0f64
+    for r in 0..batch.len() {
+        let i = batch[r]
+        if chosen[r] >= columns.len() {
+            // Diagnostics for unmatched words also include blocked options.
+            solver.result.picks[i].candidates = solver.options[i].slice(0, std.num.min(3, solver.options[i].len()))
+            continue
+        }
+        for edge in graph[r] {
+            if edge.col != chosen[r] { continue }
+            let candidate = solver.options[i][edge.candidate]
+            solver.result.picks[i].chord = candidate.chord.clone()
+            solver.result.picks[i].score = candidate.score
+            solver.assigned[i] = true
+            let _ = solver.reserved.insert(candidate.key.clone())
+            cost += candidate.score.to_f64() * (solver.result.picks[i].weight ?? 0.0)
+            matched += 1
+            break
+        }
+    }
+    solver.result.tiers.push(Tier { recovery, number, size: batch.len(), matched, cost })
+}
+
+priv fn coverage(rows: [Row], assigned: [bool]) -> Vec<bool> {
+    let covered = Vec.filled(rows.len(), false)
+    for i in 0..rows.len() {
+        if assigned[i] {
+            for alt in rows[i].alts { covered[alt] = true }
+        }
+    }
+    covered
+}
+
+priv fn solve(req: Request, batch: [u64], recovery: bool, mut solver: Solver) {
+    // Pool utility once per surface form, in CSV order, before splitting tiers.
+    let claimed = coverage(req.rows, solver.assigned)
+    for i in batch { claimed[i] = true }
+    for i in batch {
+        let weight = req.rows[i].utility
+        for candidate in solver.options[i] {
+            if solver.reserved.contains(candidate.key) { continue }
+            for alt in req.rows[i].alts {
+                if !claimed[alt] && !solver.assigned[alt] {
+                    claimed[alt] = true
+                    weight += req.rows[alt].utility
+                }
+            }
+            break
+        }
+        solver.result.picks[i].weight = .Some(weight)
+    }
+    let start = 0u64
+    for t in 0..=req.tiers.len() {
+        if start == batch.len() { break }
+        let end = if t == req.tiers.len() { batch.len() } else { std.num.min(req.tiers[t], batch.len()) }
+        tier(req, batch[start..end], t + 1, recovery, mut solver)
+        start = end
+    }
+}
+
+priv fn generate(req: Request) -> Result {
+    let n = req.rows.len()
+    let solver = Solver {
+        options: [], reserved: Set.new<str>(), assigned: [],
+        result: Result { picks: [], tiers: [] }
+    }
+    for key in req.reserved { let _ = solver.reserved.insert(key.clone()) }
+    let coverable = coverage(req.rows, Vec.filled(n, true))
+    let pool = Vec.new<u64>()
+    let pending = Vec.new<u64>()
+    for i in 0..n {
+        let row = req.rows[i]
+        solver.result.picks.push(Pick {})
+        solver.assigned.push(row.pinned)
+        solver.options.push(score(req.keyboard, row.letters, req.minimum))
+        if row.eligible {
+            if coverable[i] { pending.push(i) } else { pool.push(i) }
+        }
+    }
+    solve(req, pool, false, mut solver)
+    // Retry independent roots first. Break coverage cycles in CSV order.
+    while !pending.is_empty() {
+        let covered = coverage(req.rows, solver.assigned)
+        pending.retain { i => !covered[i] }
+        if pending.is_empty() { break }
+        let deferred = Vec.filled(n, false)
+        for i in pending {
+            for alt in req.rows[i].alts { deferred[alt] = true }
+        }
+        let batch = Vec.new<u64>()
+        for i in pending {
+            if !deferred[i] { batch.push(i) }
+        }
+        if batch.is_empty() {
+            deferred[pending[0]] = false
+            batch.push(pending[0])
+        }
+        solve(req, batch, true, mut solver)
+        pending.retain { i => deferred[i] }
+    }
+    solver.result
+}
