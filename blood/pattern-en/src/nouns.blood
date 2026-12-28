@@ -1,0 +1,71 @@
+namespace pattern.en
+
+struct Rule {
+    matcher: regex.Matcher
+    replacement: str
+    words: Vec<str>
+}
+
+priv fn compile_rules(specs: [(str,str,str)]) -> Vec<Rule> fails { InvalidRule } {
+    let rules = Vec.new<Rule>()
+    for spec in specs {
+        let matcher = try { regex.Matcher.compile(spec.0, regex.CompileOptions {})? }
+                      catch { regex.Refused { .. } => fail InvalidRule { pattern: spec.0.clone() } }
+        rules.push(Rule { matcher, replacement: spec.1.clone(), words: category(spec.2) })
+    }
+    rules
+}
+
+priv fn apply_rules(rules: [Rule], word: str) -> str {
+    // Patterns are anchored at one end. Only the first matching rule applies.
+    for rule in rules {
+        if !rule.words.is_empty() && !rule.words.contains(word) { continue }
+        if !regex.is_match(rule.matcher, word) { continue }
+        let .Some(caps) = rule.matcher.captures(word) else { continue }
+        let .Some(span) = caps.get(0) else { continue }
+        let replacement = regex.expand_template(rule.replacement, word, caps).to_str() ?? ""
+        return "${word[0..span.lo]}$replacement${word[span.hi..]}"
+    }
+    word.clone()
+}
+
+/// English noun plural with classical inflections enabled.
+pub fn English.pluralize(en: English, word: str) -> str {
+    if word.ends_with("'") || word.ends_with("'s") {
+        let n = word.len()
+        while n > 0 && (word.byte(n-1) == 39 || word.byte(n-1) == 's') { n -= 1 }
+        let plural = en.pluralize(word[0..n].clone())
+        if plural.ends_with("s") { return "$plural'" }
+        return "$plural's"
+    }
+    if word.contains("-") || word.contains(" ") {
+        let parts = word.replace("-", " ").split(" ")
+        let first = parts[1] == "general" || (parts[1] == "General" && !en.generals.contains(parts[0])) ||
+                    en.prepositions.contains(parts[1])
+        let part = parts[if first { 0u64 } else { parts.len()-1 }].clone()
+        if part.is_empty() { return word.clone() }
+        return word.replace(part, en.pluralize(part))
+    }
+    apply_rules(en.plurals, word)
+}
+
+pub fn English.singularize(en: English, word: str) -> str {
+    if word.contains("-") {
+        let parts = word.split("-")
+        if en.prepositions.contains(parts[1]) {
+            return "${en.singularize(parts[0])}${word[parts[0].len()..]}"
+        }
+    }
+    if word.ends_with("'") { return "${en.singularize(word[0..word.len()-1].clone())}'s" }
+    let lower = std.text.lower(word)
+    // Pattern checks whether an exception ends with the input (even a short suffix).
+    for entry in en.uninflected { if entry.ends_with(lower) { return word.clone() } }
+    if lower.ends_with("s") && ends(lower[0..lower.len()-1], en.ie) { return lower }
+    for pair in en.irregular {
+        if lower.ends_with(pair.0) {
+            let prefix = word.floor_char_boundary(word.len()-pair.0.len())
+            return "${word[0..prefix]}${pair.1}"
+        }
+    }
+    apply_rules(en.singulars, word)
+}

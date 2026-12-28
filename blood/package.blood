@@ -2,6 +2,7 @@ Package {
     name: "chordgen-blood"
     entry: "chordgen.main"
     deps: [
+        Dep { name: "pattern-en" }
         Dep { name: "yaml", source: .Blood }
         Dep { name: "csv", source: .Blood }
     ]

@@ -1,0 +1,4 @@
+Package {
+    name: "pattern-en"
+    deps: [Dep { name: "regex", source: .Blood }]
+}

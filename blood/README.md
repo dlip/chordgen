@@ -1,14 +1,14 @@
 # chordgen-blood
 
 `chordgen-blood gen` generates chords and English alt forms in a single
-executable. On a 2,000-word dictionary it finished in **37.4 ms**, about
-**349× faster than Python**. Both CLIs produced byte-identical
+executable. On a 2,000-word dictionary it finished in **48.8 ms**, about
+**263× faster than Python**. Both CLIs produced byte-identical
 `chords.csv` and `progress.json` files.
 
 ## Build and run
 
 Run these commands from the `blood/` directory. The first build fetches the
-CSV and YAML packages pinned in [package.lock](package.lock).
+CSV, YAML, and regex packages pinned in [package.lock](package.lock).
 
 ```sh
 blood build --release -o chordgen-blood
@@ -39,16 +39,16 @@ configuration and assignment behavior.
 
 | Implementation | Median runtime | Peak memory | Installed size |
 | --- | ---: | ---: | ---: |
-| Python and SciPy | 13.04 s | 5,358 MiB | 297.88 MiB |
-| Standalone Blood | 37.4 ms | 11.2 MiB | 1.17 MiB |
+| Python and SciPy | 12.84 s | 5,214 MiB | 297.88 MiB |
+| Standalone Blood | 48.8 ms | 16.7 MiB | 2.21 MiB |
 
-The standalone install was **99.6% smaller** than the Python install.
+The standalone install was **99.3% smaller** than the Python install.
 
 ### How we measured
 
 - **Environment** — Linux x86-64, Intel Core i7-12700H, CPython 3.11.14,
   Blood 0.0.25 release builds, and `OPENBLAS_NUM_THREADS=1`. The Python
-  baseline was Chordgen 2.4.0 at `e634804`.
+  baseline was Chordgen 2.4.0 at `8ebcaf7`.
 - **Runtime** — Median wall time of three fresh processes per implementation,
   rotating their order each round. Each run started from identical copies of
   the config, dictionary, and progress, with language data already downloaded.
@@ -73,18 +73,24 @@ covered forms, respects priority tiers, and retries words whose base form
 didn't receive a chord.
 
 The standalone CLI reads the files, generates alt forms, and manages
-learning progress in the same process. It embeds keyboard layouts and
-English inflection tables and passes rows directly to the matcher. It
-runs without Python, SciPy, NLTK, or a separate language data directory.
+learning progress in the same process. It runs without Python, SciPy,
+NLTK, or a separate language data directory.
+
+The local [pattern-en package](pattern-en/README.md) implements English
+inflection in Blood. It includes PatternLite's ordered noun rules, verb
+dictionary, fallback rules for unknown verbs, and adjective grading.
+[Chordgen's adapter](src/english.blood) applies its own overrides and
+selects which forms belong in the alt slots. Only the Blood CLI uses
+this package. The Python CLI continues to use PatternLite.
 
 ## Compatibility and tests
 
 The standalone and Python outputs also matched byte for byte after clearing
 unpinned chords and alts, and on a directional keyboard with debug output
-and `--preserve-learned`. A separate check compared 29,169 words as nouns,
-verbs, and adjectives. All 87,507 inflection checks matched. The native
-rules are an independent implementation, so preview unfamiliar dictionaries
-with `--dry-run`.
+and `--preserve-learned`. A separate comparison with PatternLite 3.6
+matched all 382,096 individual results across noun forms, adjective
+grades, verb lemmas, and conjugations. This covers the tested inputs.
+Preview unfamiliar dictionaries with `--dry-run`.
 
 Run the same native checks as CI from this directory.
 
@@ -100,7 +106,8 @@ Run the [CLI comparison tests](../tests/test_blood.py) from the repository root.
 uv run --extra dev pytest tests/test_blood.py
 ```
 
-Normal builds use [checked-in tables](src/tables.blood). After changing
-keyboard layouts, defaults, or inflection data, run `uv run blood/tables.py`
-from the repository root and rebuild. Include [NOTICE](NOTICE) when
-distributing the binary.
+Run `uv run blood/tables.py` from the repository root after changing
+Chordgen's keyboard layouts, defaults, or overrides. This refreshes the
+[Chordgen tables](src/tables.blood) only. The grammar and verb lexicon
+live in `pattern-en` and build directly from Blood source. Include
+[NOTICE](NOTICE) when distributing the binary.

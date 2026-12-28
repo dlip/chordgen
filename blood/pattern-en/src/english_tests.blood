@@ -1,0 +1,40 @@
+namespace pattern.en
+
+test "ordered noun rules, compounds and possessives" {
+    let en = English.new()?
+    assert en.pluralize("stepbrother") == "stepbrethren"
+    assert en.singularize("stepbrethren") == "stepbrother"
+    assert en.pluralize("matrix") == "matrices"
+    assert en.singularize("matrices") == "matrix"
+    assert en.pluralize("mother-in-law") == "mothers-in-law"
+    assert en.singularize("mothers-in-law") == "mother-in-law"
+    assert en.pluralize("child's") == "children's"
+    assert en.singularize("dogs'") == "dog's"
+    assert en.pluralize("party") == "parties"
+    assert en.singularize("PARTIES") == "PARTy"
+    assert en.pluralize("equipment") == "equipment"
+}
+
+test "dictionary lookup, inverse forms, fallback and unknown verbs" {
+    let en = English.new()?
+    assert en.lemma("RAN") == "run"
+    assert en.conjugate("running","p") == .Some("ran")
+    assert en.conjugate("be","3sgp") == .Some("was")
+    assert en.conjugate("be","p") == .Some("were")
+    assert en.conjugate("pay","p") == .Some("payed")
+    assert en.conjugate("bring","ppart") == .Some("brought")
+    assert en.conjugate("pixelize","part") == .Some("pixelizing")
+    assert en.conjugate("florp","3sg") == .Some("florps")
+    assert en.lemma("florping") == "florp"
+    assert en.lemma("blorpified") == "blorpify"
+    assert en.conjugate("blorpify","p") == .Some("blorpified")
+    assert en.conjugate("run","unknown").is_none()
+}
+
+test "grade adjectives by vowel groups and irregular forms" {
+    assert comparative("happy") == "happier"
+    assert superlative("good") == "best"
+    assert comparative("hot") == "hotter"
+    assert superlative("interesting") == "most interesting"
+    assert comparative("proper") == "properer"
+}

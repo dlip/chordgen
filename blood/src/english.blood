@@ -1,54 +1,43 @@
 namespace chordgen
 
-// Reference tables hold exceptions. Regular forms are computed for new words.
+// Keep Chordgen's policy (suppressed words, overrides and closed classes)
+// separate from Pattern's general English morphology.
 struct English {
-    verbs: Map<str, Vec<str>>
-    nonbase: Set<str>
-    nouns: Map<str, str>
-    plurals: Vec<str>
-    prepositions: Vec<str>
+    morphology: pattern.en.English
+    overrides: Map<str,Map<str,str>>
+    non_pluralizable: Vec<str>
+    suffixes: Vec<str>
     analytic: Vec<str>
-    grades: Map<str, Vec<str>>
     pronouns: Vec<Map<str, str>>
-    numbers: Map<str, Vec<str>>
-    modals: Map<str, Vec<str>>
+    numbers: Map<str, str>
+    modals: Map<str, str>
 }
 
-priv fn index_forms(data: str) -> Map<str, Vec<str>> fails { std.json.Bad } {
-    let index = Map.new<str, Vec<str>>()
-    let rows = std.json.decode<Vec<Vec<str>>>(data)?
-    for row in move rows {
-        let base = row[0].clone()
-        index.insert(base, move row)
+priv fn pairs(data: str) -> Map<str,str> fails { std.json.Bad } {
+    let index = Map.new<str,str>()
+    for pair in std.json.decode<Vec<Vec<str>>>(data)? {
+        index.insert(pair[0].clone(), pair[1].clone())
     }
     index
 }
 
-priv fn english() -> English fails { std.json.Bad } {
-    let nouns = Map.new<str,str>()
-    for pair in std.json.decode<Vec<Vec<str>>>(nouns_data())? {
-        nouns.insert(pair[0].clone(), pair[1].clone())
+priv fn english() -> English fails { std.json.Bad, Invalid } {
+    let morphology = try { pattern.en.English.new()? } catch {
+        pattern.en.InvalidRule { pattern } => fail Invalid { message: "Invalid English rule $pattern" }
     }
-    let nonbase = Set.new<str>()
-    for word in std.json.decode<Vec<str>>(nonbase_data())? { let _ = nonbase.insert(word.clone()) }
     English {
-        nouns, nonbase, verbs: index_forms(verbs_data())?,
-        prepositions: std.json.decode<Vec<str>>(prepositions_data())?,
-        plurals: std.json.decode<Vec<str>>(plurals_data())?,
+        morphology,
+        overrides: std.json.decode<Map<str,Map<str,str>>>(verb_overrides_data())?,
+        non_pluralizable: std.json.decode<Vec<str>>(non_pluralizable_data())?,
+        suffixes: std.json.decode<Vec<str>>(non_pluralizable_suffixes_data())?,
         analytic: std.json.decode<Vec<str>>(analytic_data())?,
-        grades: index_forms(grades_data())?,
         pronouns: std.json.decode<Vec<Map<str,str>>>(pronouns_data())?,
-        numbers: index_forms(numbers_data())?, modals: index_forms(modals_data())?
+        numbers: pairs(numbers_data())?, modals: pairs(modals_data())?
     }
 }
 
-priv fn ends(word: str, suffixes: [str]) -> bool {
-    for s in suffixes { if word.ends_with(s) { return true } }
-    false
-}
-
-priv fn vowel(c: u8) -> bool {
-    c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u' || c == 'y'
+priv fn doubles_s(lower: str, plural: str) -> bool {
+    lower.ends_with("s") && std.text.lower(plural) == "${lower}s"
 }
 
 priv fn is_base(en: English, w: str, category: str) -> bool {
@@ -63,124 +52,46 @@ priv fn is_base(en: English, w: str, category: str) -> bool {
         "modal" => en.modals.contains(w),
         "number" => en.numbers.contains(w),
         "verb" => {
-            if en.verbs.contains(w) { return true }
-            if en.nonbase.contains(w) || w.ends_with("s") || "'ve".contains(w) ||
-               w == "'m" || w == "'re" || w == "'d" || w == "'ll" || w == "n't" { return false }
-            let suffix = if w.ends_with("ing") { 3u64 } else if w.ends_with("ed") { 2u64 } else { 0u64 }
-            if suffix > 0 {
-                for i in 0..w.len() - suffix { if vowel(w.byte(i)) { return false } }
-            }
-            true
+            let base = en.morphology.lemma(w)
+            base.is_empty() || base == w
         },
         "noun" => {
-            if en.nouns.lookup(w) is .Some(plural) { return plural != "-" }
-            if w.ends_with("itis") { return true }
-            !ends(w, en.plurals) && !ends(w, ["s", "ae", "eaux", "lice", "mice", "ta", "ia",
-                "oi", "ci", "ti", "pi", "vi", "ri", "ii", "'"]) && !w.starts_with("oxen")
+            let base = en.morphology.singularize(w)
+            (base.is_empty() || base == w) && (!w.ends_with("s") || !doubles_s(w, en.morphology.pluralize(w)))
         },
         _ => true,
     }
 }
 
-priv fn regular_verb(w: str) -> Vec<str> {
-    let n = w.len()
-    let stem = w.clone()
-    let third = "${w}s"
-    let past = "${w}ed"
-    let ing = "${w}ing"
-    if n > 1 && w.ends_with("e") && !vowel(w.byte(n-2)) {
-        ing = "${w[0..n-1]}ing"
-        past = "${w}d"
-    } else if n > 1 && w.ends_with("y") && !vowel(w.byte(n-2)) {
-        third = "${w[0..n-1]}ies"
-        past = "${w[0..n-1]}ied"
-    } else if ends(w, ["ss","sh","ch","x"]) {
-        third = "${w}es"
-    } else if w.ends_with("ic") {
-        third = "${w}es"
-        ing = "${w}king"
-        past = "${w}ked"
-    } else if n >= 3 && std.text.is_ascii(w) && !vowel(w.byte(n-1)) &&
-              vowel(w.byte(n-2)) && !vowel(w.byte(n-3)) && !w.ends_with("w") {
-        stem.push(w[n-1..])
-        ing = "${stem}ing"
-        past = "${stem}ed"
-    }
-    [w.clone(), third, past.clone(), ing, past]
-}
-
-priv fn pluralize(en: English, w: str) -> str {
+priv fn noun_form(en: English, w: str, form: str) -> str {
+    if form == "singular" { return en.morphology.singularize(w) }
     let lower = std.text.lower(w)
-    if ends(lower, ["thing","one","body","where","fish","sheep","deer","pox","itis","ois","ieu"]) { return "" }
-    if w.contains("-") || w.contains(" ") {
-        let parts = w.replace("-", " ").split(" ")
-        let first = parts[1] == "general" || en.prepositions.contains(parts[1])
-        let part = parts[if first { 0u64 } else { parts.len()-1 }].clone()
-        if part.is_empty() { return "" }
-        let plural = pluralize(en, part)
-        if plural.is_empty() { return "" }
-        return w.replace(part, plural)
-    }
-    if w != lower {
-        if en.nouns.lookup(lower) is .Some(form) {
-            if form.is_empty() || form == "-" { return "" }
-        }
-        if w.ends_with("y") { return "${w}s" }
-    }
-    if en.nouns.lookup(w) is .Some(plural) { return plural }
-    let n = w.len()
-    if n == 0 || !std.text.is_ascii(w) { return "${w}s" }
-    if w.ends_with("man") { return "${w[0..n-3]}men" }
-    if w.ends_with("person") { return "${w[0..n-6]}people" }
-    if w.ends_with("child") { return "${w}ren" }
-    if ends(w, ["louse","mouse"]) { return "${w[0..n-4]}ice" }
-    if w.ends_with("goose") { return "${w[0..n-5]}geese" }
-    if w.ends_with("foot") { return "${w[0..n-4]}feet" }
-    if w.ends_with("tooth") { return "${w[0..n-5]}teeth" }
-    if w.ends_with("trix") { return "${w[0..n-1]}ces" }
-    if ends(w, ["anx","inx","ynx"]) { return "${w[0..n-2]}nges" }
-    if w == "o" { return "oes" }
-    if ends(w, ["ch","sh","ss","x"]) { return "${w}es" }
-    if ends(w, ["alf","elf","olf","arf"]) || (w.ends_with("eaf") && !w.ends_with("deaf")) {
-        return "${w[0..n-1]}ves"
-    }
-    if ends(w, ["nife","life","wife"]) { return "${w[0..n-2]}ves" }
-    if n >= 2 && (!vowel(w.byte(n-2)) || w.byte(n-2) == 'y') {
-        if w.ends_with("y") { return "${w[0..n-1]}ies" }
-        if w.ends_with("o") { return "${w}es" }
-    }
-    if w.ends_with("eau") { return "${w}x" }
-    "${w}s"
+    if en.non_pluralizable.contains(lower) { return "" }
+    for suffix in en.suffixes { if lower.ends_with(suffix) { return "" } }
+    if en.morphology.singularize(w) != w { return "" }
+    let result = en.morphology.pluralize(w)
+    if doubles_s(lower, result) { "" } else { result }
 }
 
-priv fn grade(en: English, w: str, superlative: bool) -> str {
-    let analytic = if superlative { "most $w" } else { "more $w" }
-    if en.analytic.contains(std.text.lower(w)) || !std.text.is_ascii(w) { return analytic }
-    if en.grades.lookup(w) is .Some(forms) { return forms[if superlative { 2u64 } else { 1u64 }].clone() }
-    let n = w.len()
-    let count = 0u64
-    for i in 0..n {
-        if i+1 == n && w.ends_with("e") { break }
-        if vowel(w.byte(i)) && (i == 0 || !vowel(w.byte(i-1))) { count += 1 }
-    }
-    let suffix = if superlative { "est" } else { "er" }
-    if count <= 2 && w.ends_with("e") { return "${w[0..n-1]}$suffix" }
-    if count == 1 && n >= 3 && !w.ends_with("w") && !vowel(w.byte(n-1)) &&
-       vowel(w.byte(n-2)) && !vowel(w.byte(n-3)) { return "$w${w[n-1..]}$suffix" }
-    if count == 2 && w.ends_with("y") { return "${w[0..n-1]}i$suffix" }
-    if n <= 5 && (count == 1 || (count == 2 && ends(w, ["er","le","ow"]))) { return "$w$suffix" }
-    analytic
+priv fn adjective_form(en: English, w: str, highest: bool) -> str {
+    let lower = std.text.lower(w)
+    let analytic = if highest { "most $w" } else { "more $w" }
+    if en.analytic.contains(lower) { return analytic }
+    let result = if highest { pattern.en.superlative(w) } else { pattern.en.comparative(w) }
+    let suffix = if highest { "est" } else { "er" }
+    if std.text.char_count(w) > 5 && std.text.lower(result) == "$lower$suffix" { return analytic }
+    result
 }
 
 priv fn inflect(en: English, w: str, category: str, form: str) -> str {
     match category {
         "verb" => {
-            let forms = en.verbs.lookup(w) ?? regular_verb(w)
-            let idx: u64 = match form { "3sg" => 1, "past" => 2, "gerund" => 3, "ppart" => 4, _ => 0 }
-            forms[idx].clone()
+            if en.overrides.get_view(w) is .Some(forms) { return forms.lookup(form) ?? "" }
+            let tense = match form { "past" => "p", "gerund" => "part", _ => form.clone() }
+            en.morphology.conjugate(w, tense) ?? ""
         },
-        "noun" => if form == "plural" { pluralize(en, w) } else { "" },
-        "adjective" => grade(en, w, form == "superlative"),
+        "noun" => noun_form(en, w, form),
+        "adjective" => adjective_form(en, w, form == "superlative"),
         "pronoun" => {
             for group in en.pronouns {
                 if std.text.lower(group.lookup("nominative") ?? "") == w { return group.lookup(form) ?? "" }
@@ -188,20 +99,19 @@ priv fn inflect(en: English, w: str, category: str, form: str) -> str {
             ""
         },
         "demonstrative" => match form { "plural" => "these", "distal" => "that", _ => "" },
-        "number" => if form == "ordinal" { (en.numbers.lookup(w) ?? [w.clone(), ""])[1].clone() } else { "" },
-        "modal" => if form == "past" { (en.modals.lookup(w) ?? [w.clone(), ""])[1].clone() } else { "" },
+        "number" => if form == "ordinal" { en.numbers.lookup(w) ?? "" } else { "" },
+        "modal" => if form == "past" { en.modals.lookup(w) ?? "" } else { "" },
         _ => "",
     }
 }
 
-test "inflect irregular and previously unseen words" {
+test "Chordgen applies its overrides after Pattern inflection" {
     let en = english()?
-    assert inflect(en, "run", "verb", "past") == "ran"
+    assert en.morphology.conjugate("pay", "p") == .Some("payed")
+    assert inflect(en, "pay", "verb", "past") == "paid"
+    assert inflect(en, "proper", "adjective", "comparative") == "more proper"
+    assert inflect(en, "stepbrother", "noun", "plural") == "stepbrethren"
+    assert inflect(en, "music", "noun", "plural") == ""
     assert !is_base(en, "ran", "verb")
-    assert inflect(en, "pixelize", "verb", "gerund") == "pixelizing"
-    assert inflect(en, "matrix", "noun", "plural") == "matrices"
-    assert inflect(en, "mother-in-law", "noun", "plural") == "mothers-in-law"
-    assert inflect(en, "Young", "adjective", "comparative") == "Younger"
-    assert inflect(en, "child", "noun", "plural") == "children"
-    assert inflect(en, "happy", "adjective", "comparative") == "happier"
+    assert !is_base(en, "children", "noun")
 }

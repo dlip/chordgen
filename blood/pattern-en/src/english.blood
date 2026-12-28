@@ -1,0 +1,58 @@
+namespace pattern.en
+
+/// Construct once per dictionary. No files, network access or global state.
+pub struct English {
+    priv verbs: Map<str, Vec<str>>
+    priv inverse: Map<str, str>
+    priv plurals: Vec<Rule>
+    priv singulars: Vec<Rule>
+    priv prepositions: Vec<str>
+    priv generals: Vec<str>
+    priv uninflected: Vec<str>
+    priv ie: Vec<str>
+    priv irregular: Vec<(str,str)>
+}
+
+pub struct InvalidRule { pub pattern: str }
+
+pub fn English.new() -> English fails { InvalidRule } {
+    let verbs = Map.new<str,Vec<str>>()
+    let inverse = Map.new<str,str>()
+    for line in lexicon().lines() {
+        let text = line.trim()
+        if text.is_empty() || text.starts_with(";;;") { continue }
+        let forms = text.split(",")
+        for form in forms {
+            if !form.is_empty() { inverse.insert(form.clone(), forms[0].clone()) }
+        }
+        let base = forms[0].clone()
+        verbs.insert(base, move forms)
+    }
+    English {
+        verbs, inverse,
+        plurals: compile_rules(plural_rules())?,
+        singulars: compile_rules(singular_rules())?,
+        prepositions: prepositions(), generals: generals(),
+        uninflected: uninflected(), ie: singular_ie(), irregular: singular_irregular()
+    }
+}
+
+priv fn ends(word: str, suffixes: [str]) -> bool {
+    for suffix in suffixes { if word.ends_with(suffix) { return true } }
+    false
+}
+
+priv fn vowel(c: u32) -> bool {
+    c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u' || c == 'y'
+}
+
+priv fn letters(word: str) -> Vec<std.text.Char> {
+    let result = Vec.new<std.text.Char>()
+    for c in word.chars() { result.push(c) }
+    result
+}
+
+priv fn short_vowel(chars: [std.text.Char]) -> bool {
+    let n = chars.len()
+    n >= 3 && !vowel(chars[n-1]) && vowel(chars[n-2]) && !vowel(chars[n-3])
+}

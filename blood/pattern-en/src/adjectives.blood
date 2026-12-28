@@ -1,0 +1,33 @@
+namespace pattern.en
+
+pub fn comparative(word: str) -> str { grade(word, false) }
+pub fn superlative(word: str) -> str { grade(word, true) }
+
+priv fn grade(w: str, highest: bool) -> str {
+    let analytic = if highest { "most $w" } else { "more $w" }
+    match w {
+        "bad" | "ill" => return if highest { "worst" } else { "worse" },
+        "far" => return if highest { "farthest" } else { "further" },
+        "good" | "well" => return if highest { "best" } else { "better" },
+        "hind" => return if highest { "hindmost" } else { "hinder" },
+        "less" => return if highest { "least" } else { "lesser" },
+        "little" => return if highest { "least" } else { "less" },
+        "many" | "much" => return if highest { "most" } else { "more" },
+        "giant" | "glib" | "hurt" | "known" | "madly" => return analytic,
+        _ => {},
+    }
+    let chars = letters(w)
+    let count = 0u64
+    for i in 0..chars.len() {
+        if i > 0 && i + 1 == chars.len() && w.ends_with("e") { break }
+        if vowel(chars[i]) && (i == 0 || !vowel(chars[i-1])) { count += 1 }
+    }
+    let suffix = if highest { "est" } else { "er" }
+    if count <= 2 && w.ends_with("e") { return "${w[0..w.len()-1]}$suffix" }
+    if count == 1 && short_vowel(chars) && !w.ends_with("w") {
+        return "$w${w[w.floor_char_boundary(w.len()-1)..]}$suffix"
+    }
+    if count == 2 && w.ends_with("y") { return "${w[0..w.len()-1]}i$suffix" }
+    if count == 1 || (count == 2 && ends(w, ["er","le","ow"])) { return "$w$suffix" }
+    analytic
+}

@@ -1,60 +1,24 @@
-"""Refresh embedded reference data from the locked project dependencies."""
+"""Refresh Chordgen defaults, layouts and overrides for the standalone CLI."""
 
 import json
-import re
 from pathlib import Path
-from string import ascii_lowercase
 from typing import get_args
-
-from pattern import en
-from pattern.text.en import inflect
 
 from chordgen import alt_generator as alt
 from chordgen.config import GenOptions
 from chordgen.keyboards import directional, standard
 
-# Store exceptions to regular inflection, independent of any user vocabulary.
-verbs = {}
-conjugate = alt._build_verb_inflector()
-for word in sorted(set(en.verbs) | set(alt._IRREGULAR_VERBS) | set(ascii_lowercase)):
-    if not alt.is_base_form(word, "verb"):
-        continue
-    actual = [conjugate[k](word) for k in ("3sg", "past", "gerund", "ppart")]
-    regular = en.verbs.find_lexeme(word)
-    if actual != [regular[i] for i in (3, 10, 5, 11)] or en.verbs.find_lemma(word) != word:
-        verbs[word] = actual
-nonbase = [
-    w
-    for w in sorted(en.verbs.inflections)
-    if en.verbs.find_lemma(w) == w and not alt.is_base_form(w, "verb")
-]
-
-nouns = set(alt._NON_PLURALIZABLE)
-for group in inflect.plural_categories.values():
-    nouns.update(group)
-for group in inflect.plural_rules[:6]:
-    for pattern, *_ in group:
-        nouns.update(re.findall(r"\b[a-zA-Z]+(?=\$)", pattern.pattern))
-for w in inflect.singular_uninflected | inflect.singular_uncountable:
-    nouns.update(w[i:] for i in range(len(w)))
-nouns.update(w + "s" for w in inflect.singular_ie)
-plural = alt._build_noun_inflector()["plural"]
-noun_forms = {w: plural(w) if alt.is_base_form(w, "noun") else "-" for w in sorted(nouns)}
-
 options = GenOptions()
 data = {
-    "verbs": [[w, *v] for w, v in verbs.items()],
-    "nonbase": nonbase,
-    "nouns": list(noun_forms.items()),
-    "plurals": sorted(inflect.singular_irregular),
-    "prepositions": sorted(inflect.plural_prepositions),
+    "verb_overrides": alt._IRREGULAR_VERBS,
+    "non_pluralizable": sorted(alt._NON_PLURALIZABLE),
+    "non_pluralizable_suffixes": alt._NON_PLURALIZABLE_SUFFIXES,
+    "analytic": sorted(alt._NON_GRADABLE),
     "forms": {
         name: get_args(get_args(category.model_fields["forms"].annotation)[0])
         for name, category in type(options.alts).__annotations__.items()
         if name != "overwrite"
     },
-    "analytic": sorted(alt._NON_GRADABLE | set(inflect.grade_uninflected)),
-    "grades": [[w, *v] for w, v in sorted(inflect.grade_irregular.items())],
     "pronouns": alt._PRONOUN_GROUPS,
     "numbers": alt._NUMBER_PAIRS,
     "modals": alt._MODAL_PAIRS,

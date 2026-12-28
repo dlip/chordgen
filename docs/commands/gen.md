@@ -25,7 +25,7 @@ chord or editing unrelated dictionary rows does not invalidate mastery.
 ## Standalone Blood CLI
 
 Build the standalone command from the repository root with Blood 0.0.25.
-The first build fetches the CSV and YAML packages pinned in
+The first build fetches the CSV, YAML, and regex packages pinned in
 `blood/package.lock`.
 
 ```sh
@@ -44,18 +44,19 @@ progress changes, it prepares both files before replacing either one. If
 replacing progress fails, it restores the original CSV. A crash between
 the two replacements can still interrupt the update.
 
-The release binary contains keyboard layouts, English inflection rules,
-and exception tables. It runs without Python, NLTK, or a language data
-directory. Inflection is a separate implementation, so preview changes
-on new dictionaries, especially unusual spellings or compound words.
+The Blood CLI uses the local `pattern-en` package for noun, verb, and
+adjective forms. The executable embeds the English rules and verb
+dictionary and runs without Python, NLTK, or a language data directory.
+The Python CLI continues to use PatternLite. Preview new dictionaries
+with `--dry-run` before applying changes.
 The native reader validates generation settings and stops on unreadable
 or unsupported progress data. It does not validate unrelated config
 sections. Keep `blood/NOTICE` with distributed binaries.
 
 Run `(cd blood && blood test --release)` for the native tests. Maintainers
-can refresh the embedded tables from the project's locked Python dependencies
-with `uv run blood/tables.py` after changing defaults, layouts, or inflection
-data. Normal builds use the checked-in tables.
+can refresh Chordgen defaults, layouts, and overrides with
+`uv run blood/tables.py`. This step is independent of `pattern-en`.
+Normal builds use the checked-in sources.
 
 ## Generation steps
 
