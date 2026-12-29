@@ -2,6 +2,13 @@
 
 Minimal guidance for agents working in this repo.
 
+## Project skills
+
+Use the local [`$team`](.agents/skills/team/SKILL.md) for Chordgen coordination
+and its [shipping policy](.agents/skills/team/SKILL.md#ship) for explicit `ship`
+requests. [`$design`](.agents/skills/design/SKILL.md) covers baseline and feature
+designs. [`$overseer`](.agents/skills/overseer/SKILL.md) supervises Orca feature teams.
+
 ## Project layout
 
 - `src/chordgen/` — Python package

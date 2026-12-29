@@ -45,6 +45,8 @@
   dry runs, and preserving learned mappings.
 - Preserve symlinks and Unix file permissions in the Blood CLI. Stage both
   outputs before saving and restore the CSV if replacing progress fails.
+- Add [project skills](development.md#project-skills) for coordinating
+  Chordgen work, reviewing designs and supervising Orca feature teams.
 
 ## v2.3.0
 
