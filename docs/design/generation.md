@@ -189,6 +189,20 @@ The only viable spelling for `abb` is `ab` twice, and the pin occupies its sorte
 The failed owner keeps slot 1 and recovery assigns `ca` to `cat` at score 8.
 The same inputs and settings on the saved rows release the automatic `ca` and select it again.
 
+## Checking the final assignment
+
+With `--preserve-learned`, reserving the original base and its slots constrains the solver.
+The [learned mapping guarantee](interfaces.md#learned-mapping-guarantee) also applies to the completed proposal, after every tier, recovery pass and ignored-row restoration.
+Both generators build the [practice repertoire](practice.md#practice-repertoire) from the proposed rows in original CSV order using the same layout as the input.
+Use the winning primary or first active alt for each lookup key, including slots generated during this run.
+Family weights and coverage alone cannot establish ownership because practice also sees manual slots on rows that fail the base-form test.
+
+For example, a verb row for `ran` on `rn` can carry a manual `running` in slot 1 even though `ran` fails the verb base test.
+With only that row and an unassigned `running` row on default QWERTY, the solver proposes `r` for `running`.
+The new primary displaces the learned alt `rn1` regardless of row order.
+This is a [protection conflict](interfaces.md#protection-conflicts) even when the chord and slots on `ran` remain unchanged.
+The generators reject a conflicting assignment as a whole without retrying the solver, suppressing a competing slot, reordering rows or saving a partial dictionary.
+
 ## Diagnostics
 
 For each nonempty tier print its phase (`Tier` or `Recovery`), one-based index, configured cutoff count plus one, slice size, matched and unmatched counts and cost.

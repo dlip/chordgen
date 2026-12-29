@@ -99,22 +99,49 @@ For duplicate primary spellings Python's prior-row lookup uses the last lowercas
 
 ### Learned mapping guarantee
 
-**Requirement.** With `--preserve-learned`, every currently learned form must keep its [mapping identity](practice.md#mapping-fingerprint) in the resulting practice repertoire.
-For an alt this includes its original base, physical chord and slot, even when another row can emit the same text.
-Keeping the original row and its slots is insufficient if another row becomes the effective owner.
-The guarantee applies to both CLIs, including runs with `--yes` or `-y`.
+In both CLIs, `gen --preserve-learned` succeeds only if every [protected card](practice.md#protected-cards) keeps its effective practice mapping.
+Before assignment, retain the exact prompt spelling and [fingerprint](practice.md#mapping-fingerprint) of each learned form after initial reconciliation.
+Keep its owning CSV record, exact base, stored chord and slot for reporting.
+Protection lasts for this run and uses the existing card and dictionary formats.
+
+After [final assignment](generation.md#checking-the-final-assignment), look up each original protected spelling in the proposed repertoire by its exact progress key.
+Every lookup must return the original fingerprint.
+Changing the owner, promoting an alt to a primary, changing its slot or losing its exact spelling violates protection.
+A different spelling that wins the same lowercase lookup identifies the competing row but cannot inherit the card.
+A later duplicate alt, an unassigned competitor or a contraction causes no conflict if the winning mapping stays the same.
+Reordering the same physical keys alone preserves identity.
+
+### Protection conflicts
+
+If any protected mapping is missing or changed, reject the entire proposal before reconciling progress against it.
+This is a generation error in both preview and normal runs, including with `--yes` or `-y`.
+Never ask for confirmation, offer to retire the cards or report a successful preview or save on this path.
+Python's `generate(..., progress=..., preserve_learned=True)` raises `ValueError` without mutating the caller's progress.
+The Python CLI exits with status 2 and Blood exits with status 1, as for an ignored protected base.
+Neither CLI opens a destination for writing, stages replacements or creates a missing progress file.
+The config, CSV and progress retain their original bytes, including unrelated edits, card identities, quotas and both speed histories.
+Any provisional legacy bindings, migrations and stale-card removals remain unsaved.
+
+Report every affected form once on stderr in ascending order of its original exact spelling.
+Identify the original and proposed winners by one-based CSV data record (excluding the header), base word, chord and `primary` or `alt1` through `alt3`.
+Count ignored and unassigned rows when numbering records.
+If the winning spelling changes, include both spellings.
+If there is no proposed winner, say the mapping is missing.
+State that no files changed and advise resolving the conflicting entries before retrying.
+
+Without `--preserve-learned`, learned changes still follow the ordinary preview, confirmation and acceptance rules below.
 
 ### Current generation sequence
 
 1. Read the original CSV and progress and construct the current [practice repertoire](practice.md).
 2. Reconcile existing cards against current fingerprints in memory before deciding which mappings are learned.
-3. With `--preserve-learned`, collect the lowercased **base** of each current Review mapping, including each learned alt.
+3. With `--preserve-learned`, capture the protected mappings and collect their lowercased bases for reservation.
 4. Reject any intersection of protected bases with lowercased `gen.ignore_words` before writing, even with `--yes` or `--dry-run`.
 5. Ignore other listed rows during [generation](generation.md), restoring them in place with empty chord, slots and debug, even if manually pinned.
 6. Reserve assigned pins and protected bases by sorted keys and retain their complete slots for this run. Protection alone never changes a pin or frequency.
-7. Compute the new repertoire. Compare exact learned words against their new fingerprints and sort the names of changed or missing mappings.
+7. Compare the proposed repertoire with the original and stop on any [protection conflict](#protection-conflicts) when preservation is enabled.
 8. Reconcile the new mappings, remove cards for words lost between repertoires and clear both global speed histories on any such loss. Cards absent from both repertoires escape this removal.
-9. Report changed `chord`, `alt1`, `alt2`, `alt3` values in row and field order, then list learned changes. Metadata-only rewrites need no cell diff.
+9. Report changed `chord`, `alt1`, `alt2`, `alt3` values in row and field order, then list changed or missing learned forms sorted by exact spelling. Metadata-only rewrites need no cell diff.
 10. With `--dry-run`, print `Dry run: no files written.` and succeed without prompting or saving.
 11. Otherwise, if learned mappings change, ask whether to replace and relearn them unless `--yes` or `-y` is present. A negative answer aborts without saving. Blood accepts trimmed case-insensitive `y` or `yes`.
 12. On acceptance, write the CSV even if assignments are unchanged and save progress only when reconciliation changes state.
@@ -132,8 +159,7 @@ Python's programmatic `gen(options)` omits progress and confirmation entirely.
 
 ### Competing alt owners
 
-**Confirmed bug.** Both generators can give an earlier row ownership of a learned alt despite `--preserve-learned`.
-Consider a Review card for `cats` in this dictionary.
+Consider a current Review card for `cats` on default QWERTY with the following dictionary.
 
 ```csv
 word,chord,pinned,category,frequency,alt1,alt2,alt3
@@ -142,12 +168,22 @@ cat,ct,false,,4,cats,,
 ```
 
 Initially only `cat` has a chord, so the learned hint is `ct1`.
-The required outcome of a successful protected run keeps `cats` on `cat`, slot 1, with its Review card intact.
-With `--preserve-learned`, both generators retain that row and assign `d` to the earlier `dog` row.
-Practice now selects `d1` for `cats`.
-Both previews list `cats` as changing and a negative answer leaves both files intact.
-Accepting, including via `--yes`, removes the card for `cats` and clears both speed histories.
-Until the bug is fixed, decline proposals listing learned changes when preservation is required.
+The solver reserves record 2 unchanged and proposes `d` for record 1.
+The first active alt for `cats` would then be `dog` slot 1 with hint `d1`.
+Both `gen --preserve-learned --dry-run` and `gen --preserve-learned --yes` reject this proposal.
+An example diagnostic is
+
+```text
+Cannot preserve learned mapping 'cats'
+  Current   record 2  cat  ct  alt1
+  Proposed  record 1  dog  d   alt1
+No files changed. Resolve the conflicting entries and retry.
+```
+
+The saved `dog` chord remains blank and the `cats` card still belongs to `cat`.
+Clearing the conflicting manual slot on `dog` and rerunning with protection lets `dog` receive `d` while `cats` retains `ct1`.
+If the same two input rows start in reverse order, assigning `d` leaves `cat` first and both slots survive a successful protected run.
+The same ownership rule applies if an earlier noun `cat` generates `cats` during the run and a later `kitty` already owns the learned alt.
 
 ## Save failures
 
