@@ -47,6 +47,10 @@
   outputs before saving and restore the CSV if replacing progress fails.
 - Add [project skills](development.md#project-skills) for coordinating
   Chordgen work, reviewing designs and supervising Orca feature teams.
+- Document the [Chordgen product baseline](design/index.md), including
+  Python and Blood generation, dictionary edits, exports and practice.
+  Explain the default Kanata export failure and how competing alt owners
+  can affect learned mappings.
 
 ## v2.3.0
 

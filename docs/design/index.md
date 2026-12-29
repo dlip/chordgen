@@ -1,0 +1,55 @@
+# Chordgen product map
+
+Chordgen turns a vocabulary into simultaneous key presses and teaches the resulting mappings.
+The user owns the dictionary after setup.
+Generation, firmware export and practice are separate operations that exchange files.
+Changing a CSV does not update a device or prove that its installed bindings agree with practice.
+
+This baseline describes [source revision 7dc193d](https://github.com/dlip/chordgen/tree/7dc193d09bddf1f7d2f30aab2eca5c1b5e4004d8) on `dlip/blood` (2.4.0).
+The [product overview](https://github.com/dlip/chordgen/blob/7dc193d09bddf1f7d2f30aab2eca5c1b5e4004d8/README.md), [home page](../index.md), [quickstart](../quickstart.md) and [chording guide](../concepts/chording.md) describe the user experience.
+The capability pages specify the normal contract and call out observed limitations separately.
+A limitation records what a user can encounter without prescribing that future versions repeat it.
+
+## From words to practice
+
+| Journey | Capability | User references |
+| --- | --- | --- |
+| Choose a layout, file and outputs | [Command and file boundaries](interfaces.md) | [Configuration](../configuration.md), [generated schema and defaults](../schema.md), [CSV contract](../concepts/chords-csv.md) |
+| Seed, edit and extend a dictionary | [Vocabulary and inflection](vocabulary.md) | [Setup](../commands/setup.md), [add](../commands/add.md) |
+| Preview, protect learned families and accept assignments | [Generation](generation.md), [saving a generation](interfaces.md#preview-and-acceptance) | [Gen](../commands/gen.md), [standalone CLI](https://github.com/dlip/chordgen/blob/7dc193d09bddf1f7d2f30aab2eca5c1b5e4004d8/blood/README.md) |
+| Check mappings and prepare files for installation | [Checks and exports](exports.md) | [Check](../commands/check.md), [output](../commands/output.md) |
+| Schedule reviews and try a text | [Practice and progress](practice.md) | [Learn](../commands/learn.md), [drill](../commands/drill.md), [book](../commands/book.md) |
+| Decide what to practise next | [Practice and progress](practice.md) | [Analyze](../commands/analyze.md), [difficult](../commands/difficult.md) |
+| Build, verify or distribute | [Runtime and distribution](runtime.md) | [Development](../development.md), [changelog](../changelog.md) |
+
+## First run and subsequent edits
+
+The default quickstart must complete `chordgen setup`, `chordgen gen` and `chordgen output` without configuration edits.
+The current [Kanata export bug](exports.md#default-quickstart) interrupts this sequence.
+Use `chordgen learn` for reviews, then `chordgen drill` for speed or `chordgen book novel.epub` for context.
+
+After editing the CSV, preview assignments with `chordgen gen --dry-run`.
+To keep learned mappings, run `chordgen gen --preserve-learned --dry-run` and inspect the proposal before omitting `--dry-run`.
+The [learned mapping guarantee](interfaces.md#learned-mapping-guarantee) includes each alt's owner.
+The current [competing owner bug](interfaces.md#competing-alt-owners) can violate that guarantee in both CLIs.
+Run `chordgen check` before `chordgen output` and inspect the generated bindings before installing them.
+
+## Component inventory
+
+Python modules below are relative to `src/chordgen/` and use the `.py` suffix unless shown.
+Native modules are relative to `blood/src/` and use the `.blood` suffix.
+
+| Boundary | Python | Blood |
+| --- | --- | --- |
+| Entry, paths and settings | Empty package marker `__init__`, `cli`, `constants`, `config`, path type in `pydantic` | `cli` owns main, `config` parses generation settings and constructs layouts, `tables` embeds data |
+| Editable records and practice mappings | `chord` | `dictionary`, `progress` |
+| Acquisition and editing | `vocab/__init__` registry, `vocab/base` source interface, `vocab/subtlex`, `vocab/pipeline`, `add` | Reads an existing CSV |
+| English families | `alt_generator` | `english` adapter and local `pattern-en` library |
+| Feasible keys and cost | `keyboards/__init__`, `keyboards/standard`, `keyboards/directional`, `utils`, `scorer` | `config`, `score` |
+| Solve and publish files | `gen`, `assigner`, `cli`, `srs` | `pipeline`, `main` for tiers and recovery, `match`, `progress`, `save` |
+| Export and inspection | `check`, `output/__init__`, `output/qmk`, `output/zmk`, `output/kanata`, `output/charachorder`, `output/training` | Uses Python for these commands |
+| Practice, display and reports | `srs`, `keyboard_view`, `learn`, `learn.css`, `drill`, `book`, `analysis` | Only mapping identity and progress reconciliation during generation |
+
+Under `blood/pattern-en/src/`, `english` exposes the library, `nouns` consumes `rules`, `verbs` consumes `lexicon`, `adjectives` grades adjectives and `english_tests` exercises the API.
+The [library reference](https://github.com/dlip/chordgen/blob/7dc193d09bddf1f7d2f30aab2eca5c1b5e4004d8/blood/pattern-en/README.md) defines its scope independently of Chordgen.
+The [runtime inventory](runtime.md) includes generators, tests, packaging and repository tooling.

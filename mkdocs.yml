@@ -74,5 +74,13 @@ nav:
   - Configuration:
       - configuration.md
       - Schema: schema.md
+  - Product design:
+      - design/index.md
+      - Commands and shared files: design/interfaces.md
+      - Vocabulary and inflection: design/vocabulary.md
+      - Chord generation: design/generation.md
+      - Checks and exports: design/exports.md
+      - Practice and progress: design/practice.md
+      - Runtime and distribution: design/runtime.md
   - Development: development.md
   - Changelog: changelog.md

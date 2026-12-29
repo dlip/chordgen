@@ -4,17 +4,23 @@ Generates chords and alts for `chords.csv` in-place.
 
 ```sh
 chordgen gen --dry-run           # preview without writing CSV, config, or progress
-chordgen gen --preserve-learned  # keep learned mappings and their family slots
+chordgen gen --preserve-learned  # reserve the bases and slots of learned mappings
 chordgen gen --yes              # explicitly accept changes to learned mappings
 ```
 
-Generation lists changed chord/alt cells before writing. If a currently
-learned mapping changes or disappears, it asks for confirmation; an accepted
-change retires only the affected learning card. `--preserve-learned` reserves
-learned mappings for this run without clearing their source frequency or
-changing the manual-pinning convention. It also preserves their existing alt
-slots even when alt overwrite is enabled. Ignoring a protected learned word
-is a conflict and stops generation before any writes.
+Generation lists changed chord and alt cells before writing. If a learned
+mapping changes or disappears, accepting the change retires the affected
+card and clears both global speed histories. `--preserve-learned` reserves
+the base chord and all three slots for this run, even with alt overwrite
+enabled. Frequency and manual pins stay unchanged. Ignoring a protected
+base stops generation before any writes.
+
+!!! warning "Check for changes to learned alts"
+    Run `chordgen gen --preserve-learned --dry-run` first. In both CLIs,
+    an [earlier row can take ownership of a learned alt](../design/interfaces.md#competing-alt-owners)
+    even when the original base keeps its slots. If the preview lists
+    learned changes you want to avoid, resolve the conflicting rows before
+    saving. Using `--yes` skips confirmation.
 
 Progress now identifies the physical chord, actual keyboard layout, and alt
 slot. Legacy cards have no original mapping identity: they are bound once to

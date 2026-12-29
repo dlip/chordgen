@@ -16,8 +16,9 @@ The `dlip/blood` branch includes three optional skills in `.agents/skills/`.
 Use `$team` for a development task or review. With no task, it reports
 readiness without starting workers.
 
-For design-driven work, start with `$design baseline`. Review the product
-specification and ship it to the team target before starting features.
+For design-driven work, start with the [product map](design/index.md).
+It links each capability to its command guides and distinguishes intended
+behaviour from known bugs in the baseline.
 Use `$design` to draft a feature on a `wip/` branch. Publishing a reviewed
 design with `$design ready` authorizes implementation by an Orca team.
 Only the trusted publisher's ready branches qualify.

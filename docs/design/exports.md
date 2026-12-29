@@ -1,0 +1,138 @@
+# Checks and exports
+
+## Selecting bindings
+
+Run [check](../commands/check.md) on the saved dictionary before [output](../commands/output.md).
+Export reads current CSV values directly, including manually chosen chords.
+It checks for duplicate sorted chords before writing any format.
+It neither runs the full checker nor regenerates alts or reapplies key replacements.
+The default order is QMK, ZMK, CharaChorder, Kanata, training.
+The list in `output.formats` controls execution order and can be empty.
+Each writer overwrites its configured files directly and expects existing parent directories.
+An error stops the sequence and leaves earlier writes in place.
+No command compiles firmware, inspects wiring or installs a keymap.
+
+Select rows with a nonempty chord in CSV order, irrespective of pin and frequency.
+For ZMK and Kanata apply the row limit after filtering and before expanding slots.
+Zero means unlimited and a negative limit selects no rows.
+Contractions consume a row like any other.
+QMK, ZMK and Kanata visit the primary then slots 1 to 3, skipping empty text.
+Each binding uses the chord plus the configured normal or shifted trigger list and the slot's modifier list.
+An empty shifted list disables shifted variants.
+Each string ends with a space.
+For category exactly `contraction`, prepend backspace to consume the preceding space and suppress the shifted variant.
+An ordinary apostrophe in a word like `o'clock` has no such effect.
+
+## Formats
+
+The [schema](../schema.md) supplies file paths, triggers and user-configurable translation defaults.
+The examples use chord `ct` for `cat` with `cats` in slot 1.
+
+- [QMK](../output-formats/qmk.md) writes one `SUBS` line per binding to `qmk_chords.def`.
+  Identifiers use `c_`, the chord with apostrophes and hyphens replaced by underscores, the numeric slot starting at 0 and an optional shifted suffix `s`.
+  Uppercase each key and consult configured codes over built-ins for semicolon, comma, period, apostrophe and hyphen.
+  Remaining alphanumerics use `KC_` plus the key and other unmapped keys raise an error.
+  Shifted text uses Python capitalization and contractions use the literal C escape `\b`.
+  An example is `SUBS(c_ct1, "cats ", KC_C, KC_T, KC_CHORD, KC_CHORD_ALT1)`.
+- [ZMK](../output-formats/zmk.md) defaults to 200 rows and writes `zmk_macros.dtsi` before `zmk_chords.dtsi`.
+  Concatenate `key_positions` without spaces and index from zero, counting placeholders and retaining the last position for repeated labels.
+  Missing labels fail translation.
+  Each `MACRO` uses zero wait, 10 ms taps and one `&kp` per character, uppercased with special codes for punctuation, space and backspace.
+  The shifted variant wraps only the first stroke in `LS(...)`.
+  Each layer-0 `CHORD` references its macro with a default 100 ms timeout.
+  Use `c_` plus the chord with apostrophes replaced by underscores and one trailing underscore per slot number, with a further `s_` prefix for shifted forms.
+  For example, `CHORD(c_ct_, &macro_c_ct_, 27 5 40 37)` selects the first alt.
+  Present semicolon, comma and period keys also get built-in backspace, punctuation and space macros before the limited rows.
+- [Kanata](../output-formats/kanata.md) defaults to unlimited and writes `(defchordsv2 ...)` to `kanata_chords.kbd`.
+  Each chord key requires an explicit `key_mapping` entry for the source layout.
+  Trigger keys precede slot modifiers and translated letter keys.
+  Use `spc`, `bspc`, `S-` plus lowercase for uppercase characters and literal tokens otherwise.
+  Shifted strings use Python capitalization.
+  Identity mappings for c and t produce `(prtsc lalt c t) (macro c a t s spc) 100 first-release ()`.
+- [CharaChorder](../output-formats/charachorder.md) writes `charachorder_chords.json` with `charaVersion` 1, `type` equal to `chords` and a `chords` array.
+  Each pair contains Unicode integer values of the chord and primary text in order, for example `[[99,116],[99,97,116]]`.
+  Contractions prepend 8 to the text codes.
+  There are no alt bindings, shifted variants or added spaces.
+- [Training](../output-formats/training.md) writes `training.txt` in blocks of ten assigned primaries.
+  Each block contains one space-separated word line and one chord line with each chord padded to its word length plus one, trimming trailing whitespace on both lines.
+  Contraction text stays literal.
+  Incomplete final groups are omitted, so nine assigned rows produce an empty file.
+
+### Default quickstart
+
+**Requirement.** On a fresh installation with the default dictionary from `setup` and `gen`, `chordgen output` must write all enabled formats and exit successfully.
+The user must be able to complete the [quickstart](../quickstart.md) without supplying a key map or disabling an exporter.
+
+**Confirmed bug.** Kanata is enabled with an empty key map.
+Even the single `ct` example fails with `No key_map for c` after the first three formats and before training.
+As a workaround, configure `output.kanata.key_mapping` for every selected key or exclude Kanata from `output.formats`.
+
+### Built-in translations
+
+QMK translates the stored chord characters below before adding any trigger or slot keys.
+Configured key codes take precedence, so the default semicolon alias is `KC_SFT_SEMI`.
+ZMK uses the text column for **macro output** and looks up triggers separately by position.
+
+| Character | QMK fallback | ZMK text |
+| --- | --- | --- |
+| `;` | `KC_SCLN` | `SEMI` |
+| `,` | `KC_COMMA` | `COMMA` |
+| `.` | `KC_DOT` | `DOT` |
+| `'` | `KC_QUOT` | `QUOT` |
+| `-` | `KC_MINUS` | `MINUS` |
+| space | — | `SPC` |
+| `@` | — | `AT` |
+| `?` | — | `QUESTION` |
+| `←` | — | `BSPC` |
+
+ZMK names the built-in punctuation bindings `c_SEMI`, `c_COMMA` and `c_DOT` in that order.
+For example, a contraction `'s` on `s` produces `MACRO(c_s, &kp BSPC &kp QUOT &kp S &kp SPC)`.
+Both ZMK and Kanata also interpret a literal `←` in the text as backspace outside contractions.
+
+## Diagnostic contract
+
+The checker groups findings by severity and stable code, sorted within errors, warnings and information.
+It reports summary counts, then up to `--limit` examples per group with a count of omitted examples.
+Record 1 is the first data row.
+Errors give status 1 and warnings or information alone give 0.
+A missing config or unreadable dictionary prevents dependent analysis while independent progress checks still run.
+No files or directories are created and migrations stay in memory.
+
+- Require a YAML mapping (empty is allowed), unique nonblank CSV headers including all seven legacy fields, strict quoting and complete records of matching width.
+  Allow named extras and report legacy pin inference.
+  Reject blank or whitespace-containing primary words and pin values outside blank, true and false.
+  These invalid cells suppress practice and export comparisons.
+- Report duplicate lowercased primaries, repeated letters, underscores, whitespace, missing layout keys and duplicate sorted key sets as errors.
+  Report length counts excluding modifiers and flag four or more keys for inspection.
+- Check geometry, effort dimensions and repeated meaningful labels before comfort analysis.
+  A negative keyboard score warns of constraints and same-finger use (positive finger IDs only) or standard scissors are informational.
+- Inspect active non-contraction alts for surrounding whitespace, self references, shared ownership and shadowing by a primary.
+  Show the chosen practice mapping where applicable.
+- Compare each distinct enabled export against the [repertoire](practice.md) by exact word, base, sorted chord and slot.
+  Count selected matches excluding contractions, report omissions and distinguish formats limited to primaries.
+  Resolve normal, shifted, slot and built-in punctuation triggers where supported.
+  Translation errors, duplicate ZMK positions, empty or repeated trigger elements and collisions of sorted resolved triggers block that format.
+  Duplicate ZMK label checks exclude spaces and underscore placeholders.
+  A blocked count measures selection only.
+  Aliases are opaque and this check cannot establish device compatibility.
+- Missing progress is informational.
+  Reject malformed JSON, unsupported versions, invalid words containers, invalid daily counters or sample containers and undecodable card records.
+  For valid cards count matching, unknown legacy, changed and unavailable identities.
+  The last two warn without retiring cards.
+  An invalid dictionary or unresolved layout can prevent comparison.
+
+### Diagnostic codes
+
+In export codes, replace `FORMAT` with the configured lowercase format name.
+An omitted row or missing mapping can produce a warning alongside a blocking error.
+
+| Severity | Area | Codes |
+| --- | --- | --- |
+| Error | Files and rows | `config.invalid`, `csv.headers`, `csv.row`, `csv.invalid`, `pinned.invalid`, `word.invalid`, `word.duplicate` |
+| Error | Keyboard | `layout.duplicate`, `layout.shape`, `chord.repeated-key`, `chord.placeholder`, `chord.duplicate`, `chord.missing-key` |
+| Error | Bindings | `export.zmk.positions`, `export.FORMAT.binding`, `export.FORMAT.collision`, `export.FORMAT.translation` |
+| Error | History | `progress.invalid`, `progress.version`, `progress.daily`, `progress.samples`, `progress.card` |
+| Warning | Dictionary | `chord.constraints`, `alt.whitespace`, `alt.self`, `alt.shared`, `alt.shadowed` |
+| Warning | Coverage | `export.FORMAT.omitted`, `export.FORMAT.coverage`, `progress.unavailable`, `progress.changed` |
+| Information | Compatibility | `config.legacy`, `csv.legacy-pins`, `progress.absent`, `progress.legacy` |
+| Information | Comfort and format scope | `comfort.long`, `comfort.same-finger`, `comfort.scissor`, `export.none`, `export.FORMAT.primary-only` |

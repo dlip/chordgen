@@ -21,12 +21,10 @@ For each input word `chordgen add` does the following:
 1. **Skip if already known.** If the word already appears in
    `chords.csv` (as a `word` row or any non-empty `alt1` / `alt2`
    / `alt3`), prints a notice and moves on.
-2. **Auto-detect category.** Closed-class words (modal /
-   demonstrative / number / pronoun / contraction) are looked up
-   in the same retag table the SUBTLEX pipeline uses; everything
-   else falls through to `pattern.en`'s POS tagger and is mapped
-   to verb / noun / adjective / adverb. Anything else becomes
-   the empty category (no alts).
+2. **Auto-detect category.** A lookup table identifies modals,
+   demonstratives and numbers. For other words, `pattern.en` can
+   suggest verb, noun, adjective or adverb. Other tags leave the
+   category blank. Select pronoun or contraction manually.
 3. **Override the category.** Shows a numbered menu with the
    auto-detected choice marked. Press Enter to accept, or type a
    number to override.
@@ -87,8 +85,9 @@ Added 1 word
 
 - Pair with `--words-file` to import a list you've been
   collecting — one word per line works.
-- The CSV is rewritten in place; back up `chords.csv` first if
-  you're nervous (or just commit it to a dotfiles repo).
+- Back up `chords.csv` before using `add` if it has custom columns.
+  Each accepted word [rewrites only the eight standard columns](../design/vocabulary.md#interactive-additions),
+  dropping notes and other extra fields.
 - To rebalance your whole CSV after adding a lot of words, run
   `chordgen gen`. Reserved rows survive the rebalance so the
   added chords stay put.
