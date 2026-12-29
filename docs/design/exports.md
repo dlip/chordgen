@@ -44,7 +44,7 @@ The examples use chord `ct` for `cat` with `cats` in slot 1.
   For example, `CHORD(c_ct_, &macro_c_ct_, 27 5 40 37)` selects the first alt.
   Present semicolon, comma and period keys also get built-in backspace, punctuation and space macros before the limited rows.
 - [Kanata](../output-formats/kanata.md) defaults to unlimited and writes `(defchordsv2 ...)` to `kanata_chords.kbd`.
-  Each chord key requires an explicit `key_mapping` entry for the source layout.
+  Resolve stored chord characters to [Kanata source keys](#kanata-source-keys) in their original order.
   Trigger keys precede slot modifiers and translated letter keys.
   Use `spc`, `bspc`, `S-` plus lowercase for uppercase characters and literal tokens otherwise.
   Shifted strings use Python capitalization.
@@ -60,12 +60,44 @@ The examples use chord `ct` for `cat` with `cats` in slot 1.
 
 ### Default quickstart
 
-**Requirement.** On a fresh installation with the default dictionary from `setup` and `gen`, `chordgen output` must write all enabled formats and exit successfully.
-The user must be able to complete the [quickstart](../quickstart.md) without supplying a key map or disabling an exporter.
+On a fresh installation, `chordgen setup` and `chordgen gen` produce a dictionary for the built-in standard QWERTY layout.
+The [quickstart](../quickstart.md) needs no configuration edits or extra setup for Kanata.
+With these defaults, `chordgen check` resolves the assigned letters and reports Kanata coverage without a translation error.
+`chordgen output` writes all five enabled formats in order and exits successfully, including `kanata_chords.kbd` and the final `training.txt`.
+For ten assigned primaries, training contains one complete block.
 
-**Confirmed bug.** Kanata is enabled with an empty key map.
-Even the single `ct` example fails with `No key_map for c` after the first three formats and before training.
-As a workaround, configure `output.kanata.key_mapping` for every selected key or exclude Kanata from `output.formats`.
+### Kanata source keys
+
+`check` and `output` use the same translation for the rows selected by the Kanata limit.
+The inputs are the active [keyboard type and layout](generation.md#keyboard-geometry), `output.kanata.key_mapping` and each stored chord.
+
+| Key map | Active layout | Source keys |
+| --- | --- | --- |
+| Omitted or `{}` | `gen.keyboard.type: standard` and `gen.keyboard.standard.layout: qwerty` | Each lowercase ASCII letter `a` through `z` maps to itself. All other keys require an explicit map. |
+| Omitted or `{}` | Any other standard layout, custom layout or directional keyboard | Every selected chord key requires an explicit map. |
+| Nonempty | Any | Use only the supplied entries. Every selected chord key must appear exactly as stored. |
+
+Omitted keyboard settings use the [schema defaults](../schema.md).
+An inactive QWERTY preset or a custom layout with the same name or rows does not qualify.
+Resolve the map in memory on each run so existing configs with `key_mapping: {}` work without migration.
+Normal [config write-back](interfaces.md#configuration-lifecycle) keeps an empty map empty, so changing layouts cannot carry an inferred mapping forward.
+The translation applies only to chord keys, leaving triggers, slot modifiers and macro text unchanged.
+Chordgen assumes matching Kanata `defsrc` letters for the default and does not inspect the installed keymap.
+
+For the `cat` example, the default and an explicit `{c: c, t: t}` produce identical bindings.
+With `{c: x, t: y}`, the first alt becomes `(prtsc lalt x y) (macro c a t s spc) 100 first-release ()`.
+With `{c: x}`, the same chord fails on `t` even on QWERTY.
+A hand-edited `c;` with an empty map fails on `;` even though the layout contains that key.
+
+### Kanata translation failures
+
+An unmapped key never disappears from a trigger or silently falls back to a different key.
+Both commands identify the missing key and direct the user to `output.kanata.key_mapping`.
+`check` reports `export.kanata.translation`, marks Kanata blocked and exits with status 1 without writing files.
+`output` exits with status 1 before creating or truncating the Kanata file.
+Earlier outputs remain in place and later formats do not run.
+Disabled Kanata exports, unassigned rows and rows beyond the limit require no translation.
+The checker still tests the resolved triggers for repeated keys and collisions.
 
 ### Built-in translations
 

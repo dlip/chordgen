@@ -24,8 +24,9 @@ A limitation records what a user can encounter without prescribing that future v
 
 ## First run and subsequent edits
 
-The default quickstart must complete `chordgen setup`, `chordgen gen` and `chordgen output` without configuration edits.
-The current [Kanata export bug](exports.md#default-quickstart) interrupts this sequence.
+Run `chordgen setup`, `chordgen gen`, `chordgen check` and `chordgen output` to [write all five default formats](exports.md#default-quickstart) without configuration edits.
+Kanata uses matching letter keys on built-in standard QWERTY by default.
+For other layouts, supply a [Kanata source key map](exports.md#kanata-source-keys) or omit Kanata from the enabled formats.
 Use `chordgen learn` for reviews, then `chordgen drill` for speed or `chordgen book novel.epub` for context.
 
 After editing the CSV, preview assignments with `chordgen gen --dry-run`.
