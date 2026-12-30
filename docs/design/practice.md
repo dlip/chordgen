@@ -165,6 +165,37 @@ Good advances one step or graduates at the last step, Hard normally holds the st
 Again on Review increments lapses once and starts Relearning at step zero.
 Every commit increments repetitions, including assisted and erroneous attempts.
 
+### Native FSRS scheduling
+
+The Blood scheduler accepts a current card or a new card, an Again, Hard or Good rating, a UTC review instant and the [learning settings](../schema.md).
+It returns a compatible card, including the next due instant, and exposes retrievability at a supplied time for queue ordering.
+Keep this calculation independent of terminal input, file access, session quotas and the wall clock.
+Card creation assigns a persistent integer ID and scheduling preserves that ID.
+Recall and throughput use the same scheduler with separate speed observations.
+
+Use the FSRS 6.3.1 behavior pinned by the Python lockfile, including default parameters, stability limits, whole-day interval rounding, elapsed-day rules and no fuzzing.
+A step duration is one minute even when the next in-session repetition comes sooner.
+Never replace the interval model with a fixed count of successful answers.
+The native result can be read by Python's `Card.from_dict` and a Python-produced card can continue in Blood without resetting its state.
+The versioned Python scheduler is the build-time reference for fixed-time comparisons, with no runtime import or process.
+
+For example, start a fresh Learning card at 12:00:00 UTC on 1 January 2026 with default settings.
+Five Good answers ten seconds apart give the following transitions.
+
+| Review time (UTC) | State after answer | Step | Next due (UTC) |
+| --- | --- | --- | --- |
+| Jan 1 12:00:00 | Learning | 1 | Jan 1 12:01:00 |
+| Jan 1 12:00:10 | Learning | 2 | Jan 1 12:01:10 |
+| Jan 1 12:00:20 | Learning | 3 | Jan 1 12:01:20 |
+| Jan 1 12:00:30 | Learning | 4 | Jan 1 12:01:30 |
+| Jan 1 12:00:40 | Review | null | Jan 3 12:00:40 |
+
+At graduation the stability is 2.3065 and difficulty is approximately 2.09058634.
+An Again at that due instant gives Relearning step 0 due at 12:01:40 UTC on January 3.
+For identical inputs, state, step and scheduled instants agree exactly with the reference and floating-point stability, difficulty and retrievability agree within relative or absolute tolerance of `1e-9`.
+Comparison cases include same-day repeats, a long overdue review, a lapse, Hard during learning and a custom target retention.
+Invalid scheduling inputs fail before changing saved history.
+
 ### Daily selection
 
 The first commit for a form on a UTC date charges `new_count` for a missing entry or `review_count` for an existing entry.
