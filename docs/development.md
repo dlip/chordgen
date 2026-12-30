@@ -27,6 +27,13 @@ Use `$overseer status` to inspect progress or `$overseer run` to launch
 eligible teams. Shipping requires an explicit `ship` request. See
 `.agents/skills/team/SKILL.md` for the target, permissions and checks.
 
+After verified integration, the overseer removes the feature's temporary
+worktree, local implementation branch and matching local and remote ready
+branches. Baseline shipping also retires `wip/baseline`. Ask to keep a
+branch if you still need it. Cleanup skips unrelated drafts and stops if
+a branch has moved or is still in use. The target history retains the
+design and delivery commits for dependent work.
+
 ## Environment
 
 ### Nix
