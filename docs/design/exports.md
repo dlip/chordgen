@@ -153,6 +153,28 @@ No files or directories are created and migrations stay in memory.
   The last two warn without retiring cards.
   An invalid dictionary or unresolved layout can prevent comparison.
 
+### Standalone check
+
+`chordgen-blood check [--limit N]` runs the full diagnostic contract above against the selected YAML, its CSV and home-relative progress file.
+Use the native read-only history view and validate physical bindings using the same row selection, limits and source translations as [output](#selecting-bindings).
+Inspection stops before rendering or opening any export destination.
+A nonexistent output directory does not prevent a binding comparison.
+Reading the inputs creates no directories, cache entries, temporary files, migrations or new identities.
+
+Validate CSV record width before padding missing cells for any consumer.
+A malformed record makes the dictionary unavailable for coverage, so removing it cannot shift a limit boundary.
+Continue independent progress checks if the dictionary or layout is invalid.
+Preserve diagnostic codes, severity, record numbers, mapping counts, example limits and order for the same inputs.
+Print findings and summaries on stdout and return 1 for any error, including an invalid limit.
+A positive limit caps only displayed examples.
+A valid warning-only report succeeds.
+
+For example, an assigned `ct` for `cat` with `cats` in slot 1 selects both practice mappings for default Kanata.
+A partial map `{c: x}` gives `export.kanata.translation` for the missing `t` and the selected count remains two with a blocked marker.
+Adding another assigned row with `tc` produces `chord.duplicate` regardless of order.
+A primary that shadows a shared alt produces the same ownership warning and selected hint as the [practice repertoire](practice.md#practice-repertoire).
+The native checker never invokes a firmware tool or the Python checker.
+
 ### Diagnostic codes
 
 In export codes, replace `FORMAT` with the configured lowercase format name.
