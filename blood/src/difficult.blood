@@ -1,0 +1,206 @@
+namespace chordgen
+
+priv struct Evidence {
+    mapping: Mapping
+    lapses: u64
+    reps: u64
+    samples: u64
+    median: f64
+}
+
+priv fn evidence(mapping: Mapping, raw: std.json.Value) -> Evidence {
+    let times = Vec.new<f64>()
+    let samples = field(raw, "recall_seconds")
+    for i in 0..samples.len() {
+        if samples.at_view(i) is .Some(sample) {
+            if sample.as_f64() is .Some(seconds) {
+                if seconds > 0.0 { times.push(seconds) }
+            }
+        }
+    }
+    times.sort()
+    let n = times.len()
+    let median = 0.0
+    if n > 0 {
+        median = times[n/2]
+        if n % 2 == 0 { median = times[n/2-1] / 2.0 + median / 2.0 }
+    }
+    Evidence { mapping: mapping.clone(), samples: n, median,
+        reps: field(raw, "reps").as_u64() ?? 0, lapses: field(raw, "lapses").as_u64() ?? 0 }
+}
+
+priv fn slot_name(slot: u64) -> str {
+    if slot == 0 { "primary" } else { "alt$slot" }
+}
+
+priv fn prompt(value: str) -> str {
+    let escaped = std.json.encode(value)
+    if value.contains("'") && !value.contains("\"") { return escaped }
+    let inner = std.text.replace(escaped[1..escaped.len()-1].clone(), "\\\"", "\"")
+    let safe = std.text.replace(inner, "'", "\\'")
+    "'$safe'"
+}
+
+priv fn ranking(mut out: str, title: str, ranked: [Evidence], empty: str, limit: u64, threshold: i64) {
+    out.push("\n$title: ${ranked.len()} forms\n")
+    if ranked.is_empty() { out.push("  $empty\n") }
+    for i in 0..ranked.len() {
+        if i == limit {
+            out.push("  ... ${ranked.len()-limit} more (${ranked.len()} total)\n")
+            break
+        }
+        let form = ranked[i]
+        let m = form.mapping
+        let hint = if m.slot == 0 { m.chord.clone() } else { "${m.chord}${m.slot}" }
+        let label = if threshold > 0 && form.lapses >= threshold.to_u64() { " [leech]" } else { "" }
+        let timing = if form.samples == 0 { "recall unmeasured" } else {
+            "median recall ${std.text.fmt_f64_fixed_ties_even(form.median, 2)}s"
+        }
+        out.push("  ${prompt(m.word)}: ${prompt(hint)}; base ${prompt(m.base)}, ${slot_name(m.slot)}; ")
+        out.push("${form.lapses} lapses, ${form.reps} reviews$label; $timing (n=${form.samples}); ${characters(m.word).len()} characters\n")
+    }
+}
+
+@derive(Copy)
+priv struct SlotTotals {
+    count: u64 = 0
+    lapsed: u64 = 0
+    lapses: u64 = 0
+    ranked: u64 = 0
+}
+
+priv fn difficulty(view: History, limit: u64, threshold: i64) -> (str, bool) fails { Invalid } {
+    let invalid = Vec.new<str>()
+    let lapses = Vec.new<Evidence>()
+    let recalls = Vec.new<Evidence>()
+    let slots = Vec.new<SlotTotals>()
+    for _ in 0..4 { slots.push(SlotTotals {}) }
+    let unknown = 0u64
+    let changed = 0u64
+    let unavailable = 0u64
+    let current = 0u64
+    for word in view.entries.keys_view() {
+        let .Some(entry) = view.entries.lookup(word) else { continue }
+        match entry.identity {
+            .InvalidCard => invalid.push(word.clone()),
+            .Legacy => { unknown += 1 },
+            .Changed => { changed += 1 },
+            .Unavailable => { unavailable += 1 },
+            .Current => {
+                let .Some(m) = view.mappings.lookup(word) else { fail Invalid { message: "Missing mapping $word" } }
+                let form = evidence(m, entry.raw)
+                current += 1
+                slots[m.slot].count += 1
+                if form.lapses > 0 {
+                    if form.lapses > 18446744073709551615u64 - slots[m.slot].lapses {
+                        fail Invalid { message: "Lapse total exceeds supported range" }
+                    }
+                    slots[m.slot].lapses += form.lapses
+                    slots[m.slot].lapsed += 1
+                    lapses.push(form.clone())
+                }
+                if form.samples >= 3 {
+                    slots[m.slot].ranked += 1
+                    recalls.push(move form)
+                }
+            },
+        }
+    }
+    // Each lowercase key has exactly one winning spelling.
+    lapses.sort_by { a, b =>
+        if a.lapses == b.lapses { a.mapping.lower.cmp(b.mapping.lower) } else { b.lapses.cmp(a.lapses) }
+    }
+    recalls.sort_by { a, b =>
+        if a.median == b.median { a.mapping.lower.cmp(b.mapping.lower) } else { b.median.cmp(a.median) }
+    }
+    let out = "Difficult chords: current-mapping evidence\n"
+    out.push("Progress: $current current, $unknown unknown identity, $changed changed, $unavailable unavailable, ${invalid.len()} invalid\n")
+    out.push("Only verified current cards contribute below; other identities are excluded.\n")
+    if !invalid.is_empty() {
+        invalid.sort()
+        out.push("Partial report: malformed cards excluded; run chordgen check for details.\n")
+        for i in 0..invalid.len() {
+            if i == limit {
+                out.push("  ... ${invalid.len()-limit} more invalid cards\n")
+                break
+            }
+            if view.entries.lookup(invalid[i]) is .Some(entry) {
+                out.push("  ${prompt(invalid[i])}: ${entry.error}\n")
+            }
+        }
+    }
+    if current == 0 { out.push("No verified current learning evidence yet.\n") }
+    ranking(mut out, "Most lapses", lapses, "No recorded lapses on verified current mappings.", limit, threshold)
+    ranking(mut out, "Longest unassisted recalls (at least 3 samples)", recalls,
+        "Not enough unassisted recall samples; use chordgen learn --recall.", limit, threshold)
+    out.push("\nCurrent forms below 3 recall samples: ${current-recalls.len()}/$current\n")
+    out.push("By practice slot (all verified current cards, before display limits):\n")
+    for i in 0..4 {
+        let s = slots[i]
+        out.push("  ${slot_name(i)}: ${s.count} current cards; ${s.lapsed}/${s.count} with lapses; ")
+        out.push("${s.lapses} total lapses; ${s.ranked}/${s.count} recall-ranked\n")
+    }
+    out.push("\nLapses count lifetime Again ratings on graduated cards. Practice exposure varies by slot.\n")
+    out.push("Recall times include thinking and typing. Three samples are enough for display only.\n")
+    out.push("Read-only: no files changed, mappings reassigned, or progress reset.\n")
+    (out, !invalid.is_empty())
+}
+
+// Identity depends on physical rows alone, independent of solver geometry.
+priv fn report_mappings(cfg: Settings, entries: [Entry]) -> Map<str,Mapping> fails { Invalid, std.json.Bad } {
+    let kind = cfg.value("keyboard.type")
+    let name = cfg.value("keyboard.$kind.layout")
+    let layouts = std.json.decode<Map<str,Vec<str>>>(layouts_data())?
+    let lines = if name == "custom" { cfg.list("keyboard.$kind.custom_layout") } else { layouts.lookup(name) ?? [] }
+    let rows = Vec.new<Vec<str>>()
+    let populated = false
+    for line in lines {
+        let keys = characters(line)
+        for key in keys {
+            if key != " " && key != "_" { populated = true }
+        }
+        rows.push(move keys)
+    }
+    if !populated { fail Invalid { message: "Identity comparison unavailable: keyboard layout is empty" } }
+    practice_mappings(entries, kind, rows)
+}
+
+priv fn difficult_command(args: Args, home: str) needs { std.sys.Stdio, std.sys.Fs }
+    fails { Invalid, std.sys.IoError } {
+    let path = expand(args.config, home)
+    let cfg = try {
+        let text = std.sys.Fs.read_text(path)?
+        let settings = diagnostic_settings(text)?
+        let doc = yaml.parse(text)?
+        if doc.root_id() is .Some(root) {
+            if doc.get(root, "train").is_some() && !doc.get(root, "learn").is_some() {
+                std.sys.Stdio.write_out("[config.legacy] Legacy train settings interpreted as learn.\n")?
+            }
+        }
+        settings
+    } catch {
+        Invalid { message } => { fail Invalid { message: "[config.invalid] $path: $message" } },
+        _ => { fail Invalid { message: "[config.invalid] Cannot read or validate $path" } },
+    }
+    let file = expand(cfg.value("file"), home)
+    let data = try { parse_dictionary(std.sys.Fs.read(file)?, true)? } catch {
+        Invalid { message } => { fail Invalid { message } },
+        _ => { fail Invalid { message: "[csv.invalid] Cannot read dictionary $file" } },
+    }
+    if data.legacy { std.sys.Stdio.write_out("[csv.legacy-pins] Legacy blank-frequency pins interpreted in memory.\n")? }
+    let progress_path = "$home/.config/chordgen/progress.json"
+    let raw = try { std.sys.Fs.read_text(progress_path)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => {
+            std.sys.Stdio.write_out("[progress.absent] No saved learning progress; fresh learning state.\n")?
+            "{\"version\":4}"
+        },
+        _ => { fail Invalid { message: "[progress.invalid] Cannot read $progress_path" } },
+    }
+    let view = try { history(raw, report_mappings(cfg, data.entries)?)? } catch {
+        Invalid { message } => { fail Invalid { message } },
+        _ => { fail Invalid { message: "[progress.invalid] Invalid JSON in $progress_path" } },
+    }
+    let (report, partial) = difficulty(view, args.limit, cfg.integer("learn.leech_threshold")?)?
+    std.sys.Stdio.write_out(report)?
+    if partial { fail Invalid { message: "[progress.card] Malformed learning cards excluded" } }
+}
