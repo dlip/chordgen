@@ -1,0 +1,193 @@
+namespace chordgen
+
+priv fn check_csv(file: str, mut report: CheckReport) -> Option<Dictionary> needs { std.sys.Fs } {
+    let reason = try {
+        return checked_rows(std.sys.Fs.read_text(file)?, file, mut report)?
+    } catch {
+        std.sys.IoError { kind, .. } => "I/O error ($kind)",
+        std.Malformed { .. } => "Invalid UTF-8",
+        err => "$err",
+    }
+    finding(mut report, "error", "csv.invalid", "Cannot read dictionary CSV.", "$file: $reason")
+    .None
+}
+
+// Python csv counts decoded characters, including those in extra columns.
+priv fn fields_fit(rec: csv.OwnedRecord, file: str, mut report: CheckReport) -> bool fails { std.Malformed } {
+    for i in 0..rec.len() {
+        let field = rec.field(i)
+        if field.len() <= 131072 { continue }
+        let text = std.text.from_utf8_slice(field)?
+        let count = 0u64
+        for _ in text.chars() {
+            count += 1
+            if count > 131072 {
+                finding(mut report, "error", "csv.invalid", "Cannot read dictionary CSV.",
+                    "$file: field larger than field limit (131072)")
+                return false
+            }
+        }
+    }
+    true
+}
+
+priv fn checked_rows(input: [u8], file: str, mut report: CheckReport) -> Option<Dictionary> fails { csv.Error, std.Malformed } {
+    let cursor = csv.Cursor.new(0, 1)
+    let rec = csv.OwnedRecord.new()
+    let header = Vec.new<str>()
+    let canonical = columns()
+    let data = Dictionary { extra: [], entries: [] }
+    let blank = false
+    let repeated = Set.new<str>()
+    if next_csv(input, mut cursor, mut rec, false)? {
+        if !fields_fit(rec, file, mut report)? { return .None }
+        for i in 0..rec.len() {
+            let name = std.text.from_utf8_slice(rec.field(i))?
+            if trim_form(name).is_empty() { blank = true }
+            if header.contains(name) { repeated.insert(name.clone()) }
+            if !canonical.contains(name) && name != "debug" && name != "options" {
+                data.extra.push(name.clone())
+            }
+            header.push(move name)
+        }
+    }
+    let missing = Vec.new<str>()
+    for key in canonical {
+        if key != "pinned" && !header.contains(key) { missing.push(prompt(key)) }
+    }
+    if blank || !missing.is_empty() || !repeated.is_empty() {
+        missing.sort()
+        let duplicates = Vec.new<str>()
+        for name in header {
+            if repeated.contains(name) && !duplicates.contains(prompt(name)) { duplicates.push(prompt(name)) }
+        }
+        let absent = std.text.join(missing, ", ")
+        let duplicate = std.text.join(duplicates, ", ")
+        finding(mut report, "error", "csv.headers",
+            "CSV requires unique headers and all core chord columns; extra named columns are allowed.",
+            "missing=[$absent], duplicate=[$duplicate]")
+        return .None
+    }
+    data.legacy = !header.contains("pinned")
+    if data.legacy {
+        finding(mut report, "info", "csv.legacy-pins",
+            "No pinned column; legacy blank-frequency pins are interpreted in memory. The file is unchanged.", "")
+    }
+    let record = 0u64
+    let invalid = false
+    while next_csv(input, mut cursor, mut rec, true)? {
+        if !fields_fit(rec, file, mut report)? { return .None }
+        record += 1
+        let .Some(row) = dictionary_entry(rec, header, data.extra)? else {
+            invalid = true
+            // The cursor advances to the next line only if a terminator was consumed.
+            let line = cursor.line
+            let last = input[cursor.at - 1]
+            if last == '\n' || last == '\r' { line -= 1 }
+            finding(mut report, "error", "csv.row", "CSV cells do not match its headers.",
+                "record $record, ending line $line")
+            continue
+        }
+        data.entries.push(move row)
+    }
+    // A partial dictionary could move rows across an export limit.
+    if invalid { return .None }
+    .Some(move data)
+}
+
+// Python 3.11 rejects a JSON integer with more than 4300 decimal digits
+// before inspecting any fields. Quoted strings and floats have no such cap.
+priv fn oversized_integer(text: str) -> bool {
+    if text.len() <= 4300 { return false }
+    let quoted = false
+    let i = 0u64
+    while i < text.len() {
+        let ch = text.byte(i)
+        if ch == '"' { quoted = !quoted }
+        else if quoted && ch == '\\' { i += 1 }
+        else if !quoted && std.text.is_ascii_digit(ch) {
+            let start = i
+            let integer = true
+            while i < text.len() {
+                let b = text.byte(i)
+                if b == '.' || b == 'e' || b == 'E' || b == '+' || b == '-' { integer = false }
+                else if !std.text.is_ascii_digit(b) { break }
+                i += 1
+            }
+            if integer && i-start > 4300 { return true }
+            continue
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn check_progress(path: str, mappings: Map<str,Mapping>, compare: bool, mut report: CheckReport) needs { std.sys.Fs } {
+    let reason = try {
+        let text = std.sys.Fs.read_text(path)?
+        if oversized_integer(text) {
+            finding(mut report, "error", "progress.invalid", "Cannot read learning progress; it has not been reset.",
+                "JSON integer exceeds the 4300-digit limit.")
+            return
+        }
+        let root = diagnostic_json(text)?
+        if !history_version(root) {
+            finding(mut report, "error", "progress.version", "Unsupported progress structure/version; file unchanged.", "")
+            return
+        }
+        if !valid_words(root) {
+            finding(mut report, "error", "progress.invalid", "Progress words must be a mapping; file unchanged.", "")
+            return
+        }
+        if !valid_daily(root, true) {
+            finding(mut report, "error", "progress.daily", "Malformed daily quota state; file unchanged.", "")
+        }
+        for key in ["speed_samples", "recall_speed_samples"] {
+            if !valid_samples(root, key) {
+                finding(mut report, "error", "progress.samples", "Speed history must be a list; file unchanged.", key)
+            }
+        }
+        check_cards(history_entries(root, mappings, true)?, compare, mut report)
+        return
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => {
+            finding(mut report, "info", "progress.absent", "No saved learning progress; fresh learning state.", "")
+            return
+        },
+        std.sys.IoError { kind, .. } => "$path: I/O error ($kind)",
+        std.Malformed { .. } => "$path: Invalid UTF-8",
+        std.json.Bad { at, expected, .. } => "Invalid JSON at $at, expected $expected",
+    }
+    finding(mut report, "error", "progress.invalid", "Cannot read learning progress; it has not been reset.", reason)
+}
+
+priv fn check_cards(entries: Map<str,HistoryEntry>, compare: bool, mut report: CheckReport) {
+    let matched = 0u64
+    let legacy = 0u64
+    let changed = 0u64
+    let removed = 0u64
+    for word in entries.keys_view() {
+        let .Some(entry) = entries.lookup(word) else { continue }
+        if entry.identity == .InvalidCard {
+            finding(mut report, "error", "progress.card", "Malformed learning card; no progress was changed.",
+                "${prompt(word)}: ${entry.error}")
+            continue
+        }
+        if !compare { continue }
+        if entry.identity == .Unavailable {
+            removed += 1
+            finding(mut report, "warning", "progress.unavailable",
+                "Cards refer to words outside the current practice repertoire.", prompt(word))
+        } else if entry.identity == .Legacy {
+            legacy += 1
+            finding(mut report, "info", "progress.legacy",
+                "Original mappings are unknown for legacy cards; continuity is not verified.", prompt(word))
+        } else if entry.identity == .Changed {
+            changed += 1
+            finding(mut report, "warning", "progress.changed",
+                "Saved mapping identities differ; these forms need relearning.", prompt(word))
+        } else { matched += 1 }
+    }
+    report.summary.push("Progress: $matched matching, $legacy unknown identity, $changed changed, $removed unavailable")
+    if !compare { report.summary.push("Progress identity comparison unavailable: dictionary/layout invalid.") }
+}

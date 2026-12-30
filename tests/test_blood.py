@@ -523,6 +523,13 @@ def test_native_difficult_matches_python(standalone, tmp_path, version, layout):
 
     assert evidence_lines(result.stdout) == evidence_lines(format_difficulty(expected, 2))
     assert {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == before
+    checked = run_native(standalone, tmp_path, "-c", config, "check", check=False)
+    assert "[config.legacy]" in checked.stdout
+    if layout == "custom":
+        assert "[layout.shape]" in checked.stdout and "comparison unavailable" in checked.stdout
+    else:
+        assert "Progress: 4 matching, 1 unknown identity, 1 changed, 1 unavailable" in checked.stdout
+    assert {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == before
     words.update(removed=None, bad={"card": {"state": 2}}, broken={**words["Cat"], "reps": False},
                  date={"card": {**card, "due": "2023-02-29"}}, avg={**words["Cat"], "wpm_ewma": "bad"})
     path.write_text(json.dumps(progress))
@@ -1304,3 +1311,299 @@ def test_native_analyze_epub(standalone, tmp_path):
         assert result.returncode == 1 and broken.name in result.stderr and not result.stdout
         if b"missing" in new:
             assert "missing" in result.stderr
+
+
+_CHECK_HEADER = "word,chord,pinned,category,frequency,alt1,alt2,alt3\n"
+
+
+@pytest.mark.parametrize(("settings", "rows"), [
+    ({}, "cat,ct,,,1,cats,,\n"),
+    ({"output": {"formats": ["kanata"], "kanata": {"key_mapping": {"c": "x"}}}},
+     "cat,ct,,,1,cats,,\n"),
+    ({"output": {"formats": ["kanata", "kanata"], "kanata": {"key_mapping": {"c": "prtsc", "t": "x"}}}},
+     "cat,ct,,,1,cats,,\ntab,tc,,,2,,,\n"),
+    ({"output": {"formats": ["zmk"], "zmk": {"key_positions": ["cttc __"]}}},
+     "cat,ct,,,1,cats,,\n"),
+    ({"output": {"formats": []}},
+     "cat,ct,,,1, Cats ,CAT,\ntap,tp,,,1,cats,,\nCATS,cs,,,1,,,\n"),
+    ({"output": {"formats": []}}, "bad name,aa,nope,,1,,,\nBAD NAME,_ ,,,2,,,\n"),
+    ({"gen": {"keyboard": {"standard": {"layout": "custom", "custom_layout": ["cc"]}}}},
+     "cat,ct,,,1,cats,,\n"),
+    ({}, '"short\nrow",ct\ncat,ct,,,1,,,\nlong,lg,,,2,,,,extra\n'),
+    ({"output": {"formats": ["training"]}}, "".join(f"word{i},{c},,,1,,,\n" for i, c in enumerate("abcdefghijk"))),
+])
+def test_native_check_matches_report(standalone, tmp_path, settings, rows):
+    from chordgen.check import format_check, run_check
+
+    config = tmp_path / "profile.yaml"
+    dictionary = tmp_path / "words.csv"
+    settings.setdefault("gen", {})["file"] = str(dictionary)
+    config.write_text(yaml.safe_dump(settings))
+    dictionary.write_text(_CHECK_HEADER + rows)
+    before = {p: p.read_bytes() for p in tmp_path.iterdir()}
+    expected = run_check(config, progress_path=tmp_path / "absent")
+    result = run_native(standalone, tmp_path, "check", "-c", config, "--limit", "1", check=False)
+    assert result.returncode == int(expected.has_errors)
+    assert not result.stderr
+    assert result.stdout == format_check(expected, limit=1) + "\n"
+    assert {p: p.read_bytes() for p in tmp_path.iterdir()} == before
+
+
+def test_native_check_independent_history_and_limit(standalone, tmp_path):
+    for flags in ([], ["0"], ["-1"], ["x"]):
+        result = run_native(standalone, tmp_path, "check", "--limit", *flags, check=False)
+        assert result.returncode == 1 and "--limit" in result.stdout and not result.stderr
+    assert not list(tmp_path.iterdir())
+    folder = tmp_path / ".config/chordgen"
+    folder.mkdir(parents=True)
+    progress = folder / "progress.json"
+    raw = json.dumps({"version": 4, "words": {"bad": {}}, "daily": [], "speed_samples": {},
+                      "recall_speed_samples": {}})
+    progress.write_text(raw)
+    result = run_native(standalone, tmp_path, "check", check=False)
+    assert result.returncode == 1 and not result.stderr
+    for code in ["config.invalid", "progress.card", "progress.daily", "progress.samples"]:
+        assert f"[{code}]" in result.stdout
+    assert "comparison unavailable" in result.stdout
+    assert list(folder.iterdir()) == [progress] and progress.read_text() == raw
+
+
+@pytest.mark.parametrize("standard,chord", [
+    ({"same_column_chord_penalty": 2**63 - 1}, "qa"),
+    ({"same_column_chord_penalty": -(2**63)}, "qa"),
+    ({"scissor_penalty": 2**63 - 1}, "qpmz"),
+    ({"scissor_penalty": -(2**63)}, "qpmz"),
+    ({"effort_map": ["²22222", "123456", "123456", "123456"]}, "ct"),
+    ({"effort_map": ["٢22222", "123456", "123456", "123456"]}, "ct"),
+    ({"layout": "custom", "custom_layout": ["_" * 12] * 3}, "ct"),
+])
+def test_native_check_geometry_and_progress(standalone, tmp_path, standard, chord):
+    from chordgen.check import format_check, run_check
+
+    folder = tmp_path / ".config/chordgen"
+    folder.mkdir(parents=True)
+    config = tmp_path / "profile.yaml"
+    dictionary = tmp_path / "words.csv"
+    dictionary.write_text(_CHECK_HEADER + f"cat,{chord},\u00a0TRUE\u00a0,,5,cats,,\n")
+    config.write_text(yaml.safe_dump({
+        "gen": {"file": str(dictionary), "keyboard": {"standard": standard}},
+        "output": {"formats": []},
+    }, allow_unicode=True))
+    progress = folder / "progress.json"
+    card = {"card_id": 1, "state": 1, "step": 0, "stability": None, "difficulty": None,
+            "due": "2024-01-01", "last_review": ""}
+    raw = json.dumps({"version": 4.0, "words": {"cat": {"card": card}}})
+    progress.write_text(raw)
+    expected = run_check(config, progress_path=progress)
+    result = run_native(standalone, tmp_path, "-c", config, "check", check=False)
+    assert result.returncode == int(expected.has_errors)
+    assert result.stdout == format_check(expected) + "\n"
+    assert not result.stderr and progress.read_text() == raw
+
+
+def test_native_check_strict_inputs(standalone, tmp_path):
+    folder = tmp_path / ".config/chordgen"
+    folder.mkdir(parents=True)
+    config = folder / "config.yaml"
+    dictionary = folder / "chords.csv"
+    (folder / "progress.json").write_text('{"version": 4}')
+    for text, csv, code in [
+        ("{}", "\ufeff" + _CHECK_HEADER + "cat,ct,,,1,,,\n", "csv.headers"),
+        ("{}", _CHECK_HEADER + 'ca"t,ct,,,1,,,\n', "csv.invalid"),
+        ("null", _CHECK_HEADER + "cat,ct,,,1,,,\n", "config.invalid"),
+    ]:
+        config.write_text(text)
+        dictionary.write_text(csv)
+        result = run_native(standalone, tmp_path, "check", check=False)
+        assert result.returncode == 1 and f"[{code}]" in result.stdout
+        assert "comparison unavailable" in result.stdout and not result.stderr
+
+
+@pytest.mark.parametrize("length", [131072, 131073])
+def test_native_check_csv_character_limit(standalone, tmp_path, length):
+    from chordgen.check import format_check, run_check
+
+    config = tmp_path / "config.yaml"
+    dictionary = tmp_path / "words.csv"
+    config.write_text(f"gen:\n  file: {dictionary}\n")
+    dictionary.write_text(_CHECK_HEADER.rstrip() + ",notes\ncat,ct,,,1,,,," + "é" * length + "\n")
+    expected = run_check(config, progress_path=tmp_path / "missing")
+    result = run_native(standalone, tmp_path, "check", "-c", config, check=False)
+    assert result.returncode == int(expected.has_errors) == int(length > 131072)
+    assert result.stdout == format_check(expected) + "\n"
+
+
+@pytest.mark.parametrize("alias", ["1:20", "'1:20'"])
+def test_native_check_yaml_and_card_coercion(standalone, tmp_path, alias):
+    from chordgen.check import format_check, run_check
+
+    config = tmp_path / "config.yaml"
+    dictionary = tmp_path / "words.csv"
+    config.write_text(f"gen: {{file: {dictionary}, debug: 1.0}}\noutput:\n  formats: [kanata]\n"
+                      f"  kanata: {{key_mapping: {{c: {alias}, t: t}}}}\n")
+    dictionary.write_text(_CHECK_HEADER + "cat,ct,,,1,,,\n")
+    progress = tmp_path / ".config/chordgen/progress.json"
+    progress.parent.mkdir(parents=True)
+    card = {"card_id": 1, "state": 1.5, "step": None, "stability": "", "difficulty": "",
+            "due": "2025-01-01", "last_review": 0}
+    progress.write_text(json.dumps({"version": 4, "words": {"cat": {"card": card}}}))
+    expected = run_check(config, progress_path=progress)
+    result = run_native(standalone, tmp_path, "check", "-c", config, check=False)
+    assert result.returncode == int(expected.has_errors) == int(alias == "1:20")
+    assert "[progress.card]" not in result.stdout
+    if expected.has_errors:
+        assert "[config.invalid]" in result.stdout and "comparison unavailable" in result.stdout
+    else:
+        assert result.stdout == format_check(expected) + "\n"
+
+
+@pytest.mark.parametrize("due", [
+    "2024-01-01T1234567Z", "2024-01-01T12345Z", "2024-01-01T1234567",
+    "2024-01-01", "2024-01-01T123456789Z", "9999-W52-7", "2024-W01-12:34", "2024W01112",
+    "2024-W+1-2", "2024-01-01T12:34:56+00:00:+5", "2025-01-01T12:34.5",
+    "2025-W01T12:00", "2025-01-01T12.5", "2025-01-01T12:34:56+01:60",
+])
+def test_native_check_card_decoding(standalone, tmp_path, due):
+    from chordgen.check import run_check
+
+    folder = tmp_path / ".config/chordgen"
+    folder.mkdir(parents=True)
+    config = folder / "config.yaml"
+    dictionary = folder / "chords.csv"
+    config.write_text(f"gen:\n  file: {dictionary}\n")
+    dictionary.write_text(_CHECK_HEADER + "cat,ct,,,1,,,\n")
+    card = {"card_id": "1_000", "state": "２", "step": None, "stability": "1_000",
+            "difficulty": 2, "due": due, "last_review": None}
+    progress = folder / "progress.json"
+    if due == "2024-01-01":
+        card["card_id"] = "0" * 4301
+    elif due == "2024-01-01T123456789Z":
+        card["card_id"] = 1e18
+    elif due == "2024-W01-12:34":
+        card["card_id"] = str(2**63)
+    elif due == "2024W01112":
+        card["card_id"] = 2**64
+    raw = json.dumps({"version": 4, "words": {"cat": {"card": card, "reps": 2**64}}})
+    progress.write_text(raw)
+    expected = run_check(config, progress_path=progress)
+    result = run_native(standalone, tmp_path, "check", check=False)
+    assert result.returncode == int(expected.has_errors)
+    assert ("[progress.card]" in result.stdout) == expected.has_errors
+    assert expected.summary[-1] in result.stdout
+    assert progress.read_text() == raw
+
+
+@pytest.mark.parametrize("limit", ["1:20", "1.0e+1", "1.00_0"])
+def test_native_check_export_settings(standalone, tmp_path, monkeypatch, limit):
+    from chordgen.check import format_check, run_check
+
+    monkeypatch.chdir(tmp_path)
+    config = tmp_path / "profile.yaml"
+    config.write_text("gen: {file: 08}\noutput:\n  formats: [kanata]\n  kanata:\n    limit: " + limit)
+    (tmp_path / "08").write_text(_CHECK_HEADER + "cat,ct,,,1,cats,,\n")
+    expected = run_check(config, progress_path=tmp_path / "missing")
+    result = run_native(standalone, tmp_path, "-c", config, "check")
+    assert result.stdout == format_check(expected) + "\n"
+
+
+@pytest.mark.parametrize("debug", ["1.0", "1.0e+0", "1.0e0", "01", "-0.0", "-0.0e+0", "!!float 1.0"])
+def test_native_diagnostic_yaml_boolean(standalone, tmp_path, debug):
+    from chordgen.check import run_check
+
+    config = tmp_path / "config.yaml"
+    dictionary = tmp_path / "words.csv"
+    config.write_text(f"gen:\n  file: {dictionary}\n  debug: {debug}\n"
+                      "  assignment: {frequency_exponent: 1.00_0}\n"
+                      "learn: {slow_wpm_fraction: 1:20}\n")
+    dictionary.write_text(_CHECK_HEADER + "cat,ct,,,1,,,\n")
+    expected = run_check(config, progress_path=tmp_path / "missing")
+    assert expected.has_errors == (debug == "1.0e0")
+    for command in ("check", "difficult"):
+        result = run_native(standalone, tmp_path, "-c", config, command, check=False)
+        assert result.returncode == int(expected.has_errors)
+        assert ("[config.invalid]" in result.stdout + result.stderr) == expected.has_errors
+
+
+@pytest.mark.parametrize("settings,valid", [
+    ("gen: {assignment: {frequency_exponent: !!float 1e-1}}", True),
+    ("gen: {assignment: {frequency_exponent: !!float 1:20.5}}", True),
+    ("gen: {assignment: {frequency_exponent: 1_0e-1}}", True),
+    ("gen: {debug: !!int 1.0}", False),
+    ('gen: {assignment: {priority_tiers: [!!int " 1 "]}}', True),
+    ('gen: {assignment: {priority_tiers: [!!int " 0x1 "]}}', False),
+    ('gen: {assignment: {priority_tiers: [!!int " 0b1 "]}}', False),
+    ('gen: {assignment: {priority_tiers: [!!int " 010 ", 9]}}', False),
+    ('gen: {assignment: {priority_tiers: [!!int " 08 "]}}', True),
+    ('gen: {assignment: {priority_tiers: [!!int "010 ", 9]}}', True),
+    ('gen: {assignment: {priority_tiers: [!!int "0x1 "]}}', True),
+    (r'gen: {assignment: {priority_tiers: [!!int "0x\x1c1"]}}', False),
+    (r'gen: {assignment: {priority_tiers: [!!int "0b\x1d1"]}}', False),
+    (r'gen: {assignment: {priority_tiers: [!!int "1:\x1f1"]}}', False),
+    ('gen: {assignment: {priority_tiers: [!!int "0x１", !!int "0b 10", !!int "1: 1"]}}', True),
+    ('gen: {assignment: {priority_tiers: [!!int "0o1", !!int "0b0b10", !!int "0x0X3"]}}', True),
+    ('gen: {assignment: {priority_tiers: [!!int "0x0b1"]}}', True),
+    ('gen: {assignment: {priority_tiers: [!!int "0b0x1"]}}', False),
+    ('gen: {assignment: {priority_tiers: [0o1]}}', False),
+    ("gen: {assignment: {priority_tiers: [!!int true]}}", False),
+    ("gen: {assignment: {priority_tiers: [!!int 1.0e+0]}}", False),
+    ("gen: {assignment: {priority_tiers: [!!int 1, !!float 2.0]}}", True),
+    ("learn: {leech_threshold: !!float 1e0}", True),
+    ("learn: {leech_threshold: !!int 0x1}", True),
+    ("learn: {leech_threshold: !!bool true}", True),
+])
+def test_native_report_scalar_tags(standalone, tmp_path, settings, valid):
+    folder = tmp_path / ".config/chordgen"
+    folder.mkdir(parents=True)
+    (folder / "config.yaml").write_text(settings)
+    (folder / "chords.csv").write_text(_CHECK_HEADER + "cat,ct,,,1,,,\n")
+    (tmp_path / "text.txt").write_text("cat")
+    for args in [("check",), ("difficult",), ("analyze", "text.txt")]:
+        result = run_native(standalone, tmp_path, *args, check=False)
+        assert result.returncode == int(not valid), (args, result.stdout, result.stderr)
+        assert ("[config.invalid]" in result.stdout + result.stderr) != valid
+
+
+@pytest.mark.parametrize("length", [4300, 4301])
+def test_native_check_json_integer_limit(standalone, tmp_path, length):
+    from chordgen.check import run_check
+
+    folder = tmp_path / ".config/chordgen"
+    folder.mkdir(parents=True)
+    config = folder / "config.yaml"
+    dictionary = folder / "chords.csv"
+    config.write_text(f"gen:\n  file: {dictionary}\n")
+    dictionary.write_text(_CHECK_HEADER + "cat,ct,,,1,,,\n")
+    progress = folder / "progress.json"
+    raw = ('{"version":4,"note":' + json.dumps('"' + '1' * 4301)
+           + ',"daily":{"date":"today","new_count":' + "1" * length + ',"review_count":0}}')
+    progress.write_text(raw)
+    expected = run_check(config, progress_path=progress)
+    result = run_native(standalone, tmp_path, "check", check=False)
+    assert result.returncode == int(expected.has_errors) == int(length > 4300)
+    assert ("[progress.invalid]" in result.stdout) == expected.has_errors
+    assert progress.read_text() == raw
+
+
+@pytest.mark.parametrize("field", ["stability", "difficulty"])
+@pytest.mark.parametrize("number", ["1" * 309, "9" * 309, "1" * 4300, "1" * 4301, "1e999"],
+                         ids=["finite", "overflow", "max-digits", "too-many-digits", "float"])
+def test_native_check_card_float_conversion(standalone, tmp_path, field, number):
+    from chordgen.check import run_check
+
+    folder = tmp_path / ".config/chordgen"
+    folder.mkdir(parents=True)
+    config = folder / "config.yaml"
+    dictionary = folder / "chords.csv"
+    config.write_text(f"gen:\n  file: {dictionary}\n")
+    dictionary.write_text(_CHECK_HEADER + "cat,ct,,,1,,,\n")
+    card = dict(card_id=1, state=2, step=None, stability=1, difficulty=2, due="2026-01-01", last_review=None)
+    card[field] = "value"
+    progress = folder / "progress.json"
+    raw = json.dumps({"version": 4, "words": {"cat": {"card": card}}}).replace('"value"', number)
+    progress.write_text(raw)
+    expected = run_check(config, progress_path=progress)
+    result = run_native(standalone, tmp_path, "check", check=False)
+    assert result.returncode == int(expected.has_errors)
+    for code in ("progress.invalid", "progress.card", "progress.legacy"):
+        assert (f"[{code}]" in result.stdout) == any(f.code == code for f in expected.findings)
+    assert progress.read_text() == raw

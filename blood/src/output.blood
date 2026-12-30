@@ -108,14 +108,16 @@ priv fn capitalized(rules: ExportRules, word: str) -> str {
     text
 }
 
-priv fn qmk_code(rules: ExportRules, key: str) -> str fails { Invalid } {
+priv struct MissingExportKey { key: str }
+
+priv fn qmk_code(rules: ExportRules, key: str) -> str fails { MissingExportKey } {
     let k = export_upper(rules, key)
     if rules.aliases.lookup(k) is .Some(code) { return code }
     match k {
         ";" => "KC_SCLN", "," => "KC_COMMA", "." => "KC_DOT",
         "'" => "KC_QUOT", "-" => "KC_MINUS",
         _ => {
-            if !in_ranges(rules.alnum, k) { fail Invalid { message: "Unknown QMK key '$k' in output.qmk.key_codes" } }
+            if !in_ranges(rules.alnum, k) { fail MissingExportKey { key: k } }
             "KC_$k"
         },
     }
@@ -129,7 +131,7 @@ priv fn zmk_code(key: str) -> str {
     }
 }
 
-priv fn resolve_binding(rules: ExportRules, chord: str, mut b: ExportBinding) fails { Invalid } {
+priv fn resolve_binding(rules: ExportRules, chord: str, mut b: ExportBinding) fails { MissingExportKey } {
     let modifiers = if b.shifted { rules.shifted.clone() } else { rules.normal.clone() }
     for key in rules.mods[b.slot] { modifiers.push(key.clone()) }
     let keys = characters(chord)
@@ -137,7 +139,7 @@ priv fn resolve_binding(rules: ExportRules, chord: str, mut b: ExportBinding) fa
         b.prefix = move modifiers
         for key in keys {
             let .Some(code) = rules.aliases.lookup(key) else {
-                fail Invalid { message: "Missing Kanata source key for '$key' in output.kanata.key_mapping" }
+                fail MissingExportKey { key: key.clone() }
             }
             b.keys.push(code)
         }
@@ -156,43 +158,93 @@ priv fn resolve_binding(rules: ExportRules, chord: str, mut b: ExportBinding) fa
         for key in modifiers { keys.push(key.clone()) }
         for key in keys {
             let .Some(pos) = rules.aliases.lookup(key) else {
-                fail Invalid { message: "Missing ZMK key '$key' in output.zmk.key_positions" }
+                fail MissingExportKey { key: key.clone() }
             }
             b.keys.push(pos)
         }
     }
 }
 
-// Resolve all translations for one format before touching its destinations.
-priv fn export_bindings(rules: ExportRules, entries: [Entry]) -> Vec<ExportBinding> fails { Invalid } {
-    let result = Vec.new<ExportBinding>()
+priv struct ExportRows {
+    selected: Vec<u64>
+    omitted: u64
+}
+
+priv fn export_rows(rules: ExportRules, entries: [Entry]) -> ExportRows {
+    let selected = Vec.new<u64>()
+    for i in 0..entries.len() {
+        if !entries[i].chord.is_empty() { selected.push(i) }
+    }
+    let assigned = selected.len()
+    if rules.limit < 0 { selected.truncate(0) }
+    else if rules.limit > 0 && rules.limit.to_u64() < assigned { selected.truncate(rules.limit.to_u64()) }
+    if rules.format == "training" { selected.truncate(assigned / 10 * 10) }
+    let omitted = assigned - selected.len()
+    ExportRows { selected, omitted }
+}
+
+priv fn primary_only(rules: ExportRules) -> bool {
+    rules.format == "charachorder" || rules.format == "training"
+}
+
+priv fn export_words(rules: ExportRules, entry: Entry) -> Vec<str> {
+    let words = [entry.word.clone()]
+    if !primary_only(rules) {
+        for alt in entry.alts { words.push(alt.clone()) }
+    }
+    words
+}
+
+priv fn export_variants(rules: ExportRules, entry: Entry) -> Vec<bool> {
+    if entry.category == "contraction" || rules.shifted.is_empty() { [false] } else { [false, true] }
+}
+
+priv fn export_punctuation(rules: ExportRules) -> Vec<str> {
+    let result = Vec.new<str>()
     if rules.format == "zmk" {
         for p in [";", ",", "."] {
-            if !rules.aliases.contains(p) { continue }
-            let b = ExportBinding { name: "c_${zmk_code(p)}", text: "←$p ", keys: [] }
-            resolve_binding(rules, p, mut b)?
-            result.push(move b)
+            if rules.aliases.contains(p) { result.push(p.clone()) }
         }
     }
-    let count = 0i64
-    for i in 0..entries.len() {
+    result
+}
+
+// Resolve all translations for one format before touching its destinations.
+priv fn export_bindings(rules: ExportRules, entries: [Entry]) -> Vec<ExportBinding> fails { Invalid } {
+    try { output_bindings(rules, entries)? } catch {
+        MissingExportKey { key } => {
+            let message = match rules.format {
+                "qmk" => "Unknown QMK key '$key' in output.qmk.key_codes",
+                "kanata" => "Missing Kanata source key for '$key' in output.kanata.key_mapping",
+                _ => "Missing ZMK key '$key' in output.zmk.key_positions",
+            }
+            fail Invalid { message }
+        },
+    }
+}
+
+priv fn output_bindings(rules: ExportRules, entries: [Entry]) -> Vec<ExportBinding> fails { MissingExportKey } {
+    let result = Vec.new<ExportBinding>()
+    for p in export_punctuation(rules) {
+        let b = ExportBinding { name: "c_${zmk_code(p)}", text: "←$p ", keys: [] }
+        resolve_binding(rules, p, mut b)?
+        result.push(move b)
+    }
+    let rows = export_rows(rules, entries)
+    for i in rows.selected {
         let entry = entries[i]
-        if entry.chord.is_empty() { continue }
-        if rules.limit != 0 && count >= rules.limit { break }
-        count += 1
         let contraction = entry.category == "contraction"
-        if rules.format == "charachorder" || rules.format == "training" {
+        if primary_only(rules) {
             let text = entry.word.clone()
             if contraction && rules.format == "charachorder" { text = "\x08$text" }
             result.push(ExportBinding { row: .Some(i), text, keys: characters(entry.chord) })
             continue
         }
-        let words = [entry.word.clone(), entry.alts[0].clone(), entry.alts[1].clone(), entry.alts[2].clone()]
+        let words = export_words(rules, entry)
         for slot in 0..words.len() {
             let word = words[slot]
             if word.is_empty() { continue }
-            for shifted in [false, true] {
-                if shifted && (contraction || rules.shifted.is_empty()) { continue }
+            for shifted in export_variants(rules, entry) {
                 let text = if shifted && rules.format != "zmk" { capitalized(rules, word) } else { word.clone() }
                 if contraction {
                     let back = if rules.format == "qmk" { "\\b" } else { "←" }

@@ -257,7 +257,7 @@ priv fn collect(view: ConfigView, base: yaml.NodeId, parent: Option<yaml.NodeId>
         if expected == .Map && !translation(path) {
             collect(view, v, supplied, path, scope, relative_gen, diagnostic, mut cfg)?
         } else if supplied is .Some(id) {
-            read_field(view.explicit, id, path, key, exporting, mut cfg)?
+            read_field(view.explicit, id, path, key, exporting || (diagnostic && path == "gen.file"), mut cfg)?
             if diagnostic { validate_field(view, v, id, key, mut cfg)? }
         } else {
             read_field(view.defaults, v, path, key, exporting, mut cfg)?
@@ -347,30 +347,64 @@ priv fn layout(cfg: Settings) -> Layout fails { Invalid, std.json.Bad } {
     let kind = cfg.value("keyboard.type")
     let directional = kind == "directional"
     if !directional && kind != "standard" { fail Invalid { message: "Unknown keyboard $kind" } }
+    build_layout(cfg, layout_lines(cfg)?, false)?
+}
+
+priv fn layout_lines(cfg: Settings) -> Vec<str> fails { std.json.Bad } {
+    let kind = cfg.value("keyboard.type")
     let path = "keyboard.$kind"
     let name = cfg.value("$path.layout")
+    if name == "custom" { return cfg.list("$path.custom_layout") }
     let layouts = std.json.decode<Map<str,Vec<str>>>(layouts_data())?
-    let lines = if name == "custom" { cfg.list("$path.custom_layout") } else { layouts.lookup(name) ?? [] }
+    layouts.lookup(name) ?? []
+}
+
+// Effort rows are mirrored by Unicode character, including decimal digits
+// outside ASCII in diagnostic configs. Each decimal block runs from 0 to 9.
+priv fn key_effort(value: str) -> i64 {
+    let b = value.byte(0)
+    if b < 128 { return if std.text.is_ascii_digit(b) { b.to_i64() - 48 } else { -1i64 } }
+    for ch in value.chars() {
+        let code = ch.to_u64()
+        let digits = regex.ucd.digit_ranges()
+        for i in 0..digits.len() {
+            let range = digits.get(i)
+            if code >= range.lo && code < range.hi { return ((code - range.lo) % 10).to_i64() }
+        }
+    }
+    -1
+}
+
+priv fn build_layout(cfg: Settings, lines: [str], diagnostic: bool) -> Layout fails { Invalid, std.json.Bad } {
+    let kind = cfg.value("keyboard.type")
+    let directional = kind == "directional"
+    let path = "keyboard.$kind"
+    let name = cfg.value("$path.layout")
     let effort = cfg.list("$path.effort_map")
     let fingers = std.json.decode<Vec<Vec<u64>>>(if directional { switches_data() } else { fingers_data() })?
     let directions = std.json.decode<Vec<Vec<str>>>(directions_data())?
-    if lines.len() != fingers.len() || effort.len() != lines.len() {
+    // The checker also accepts three standard rows, narrower rows and surplus effort rows.
+    let optional_thumb = diagnostic && !directional && lines.len() == 3
+    if (!optional_thumb && lines.len() != fingers.len()) || effort.len() < lines.len() ||
+        (!diagnostic && effort.len() != lines.len()) {
         fail Invalid { message: "Invalid layout or effort rows for $name" }
     }
     let rows = Vec.new<Vec<str>>()
     let keys = Map.new<str,Key>()
     for r in 0..lines.len() {
         let line = characters(lines[r])
-        let half = effort[r].len()
+        let costs = characters(effort[r])
+        let half = costs.len()
         let width = fingers[r].len() * (if directional { 2u64 } else { 1u64 })
-        if line.len() != width || half * 2 < width || !std.text.is_ascii(effort[r]) {
+        if line.is_empty() || line.len() > width || half * 2 < line.len() ||
+            (!directional && r > 0 && r < 3 && line.len() != rows[0].len()) ||
+            (!diagnostic && (line.len() != width || !std.text.is_ascii(effort[r]))) {
             fail Invalid { message: "Invalid layout or effort width on row $r" }
         }
-        for c in 0..width {
+        for c in 0..line.len() {
             let hand = if c < width / 2 { 0u64 } else { 1u64 }
             let mirror = if hand == 0 { c } else { width - 1 - c }
-            let e = effort[r].byte(if c < half { c } else { 2 * half - 1 - c })
-            let cost = if e >= '0' && e <= '9' { e.to_i64() - 48 } else { -1i64 }
+            let cost = key_effort(costs[if c < half { c } else { 2 * half - 1 - c }])
             let finger = fingers[r][if directional { mirror } else { c }]
             if directional && hand == 1 && finger > 0 { finger += 5 }
             let direction = if directional { directions[r][mirror].clone() } else { "" }
@@ -390,6 +424,7 @@ priv fn layout(cfg: Settings) -> Layout fails { Invalid, std.json.Bad } {
                 let pair = Vec.new<str>()
                 for pos in ban {
                     let c = if side == 0 { pos[1] } else { 11 - pos[1] }
+                    if c >= rows[pos[0]].len() { fail Invalid { message: "list index out of range" } }
                     pair.push(rows[pos[0]][c].clone())
                 }
                 if pair[0] == pair[1] { let _ = blocked.insert(pair[0].clone()) }

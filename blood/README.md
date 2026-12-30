@@ -43,6 +43,10 @@ Run `chordgen-blood difficult --limit 10` for a read-only report of
 [lapses and recall times](../docs/commands/difficult.md). It uses the
 same dictionary and progress paths as generation.
 
+Run [`./chordgen-blood check --limit 10`](../docs/commands/check.md) to inspect
+the saved dictionary, layout, export bindings and learning progress without
+writing files. Errors return status 1. The limit caps examples per group.
+
 Run `./chordgen-blood output` to export the saved dictionary in the
 [configured formats](../docs/commands/output.md). It leaves progress alone.
 Use the Python CLI for practice. See the [generation guide](../docs/commands/gen.md) for

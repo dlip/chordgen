@@ -1,7 +1,7 @@
 namespace chordgen
 
 @derive(Copy)
-priv enum Handler { Gen, Analyze, Difficult, Output, Setup }
+priv enum Handler { Gen, Analyze, Difficult, Output, Setup, Check }
 
 priv struct Command {
     name: str
@@ -63,6 +63,13 @@ priv fn commands() -> Vec<Command> {
             handler: .Difficult
         },
         Command {
+            name: "check", purpose: "Inspect dictionary, layout, bindings and progress without writing files",
+            usage: "check [--limit N]",
+            destinations: "Read gen.file and ~/.config/chordgen/progress.json. Write the report to stdout.",
+            options: [Flag { name: "--limit", description: "N  Maximum examples per diagnostic group (default: 10)" }],
+            handler: .Check
+        },
+        Command {
             name: "output", purpose: "Export firmware and training files from gen.file",
             usage: "output",
             destinations: "Defaults under ~/.config/chordgen/ in output.formats order:\nqmk_chords.def, zmk_macros.dtsi, zmk_chords.dtsi, charachorder_chords.json, kanata_chords.kbd, training.txt",
@@ -106,6 +113,8 @@ priv fn usage(registry: [Command], selected: Option<u64>) -> str {
 priv fn arguments(args: [str], registry: [Command]) -> Args fails { Invalid } {
     let parsed = Args { help: args.is_empty(), flags: Set.new<str>() }
     // Resolve flags against the selected handler even when they precede it.
+    let invalid_limit = false
+    let missing_limit = false
     let pending = Vec.new<str>()
     let positional = false
     let i = 0u64
@@ -135,9 +144,9 @@ priv fn arguments(args: [str], registry: [Command]) -> Args fails { Invalid } {
             pending.push(arg.clone())
         } else if arg == "--limit" {
             i += 1
-            if i == args.len() { fail Invalid { message: "Missing --limit value" } }
-            parsed.limit = std.num.parse_u64(args[i]) ?? 0
-            if parsed.limit == 0 { fail Invalid { message: "--limit must be a positive integer" } }
+            missing_limit = i == args.len()
+            parsed.limit = if missing_limit { 0 } else { std.num.parse_u64(args[i]) ?? 0 }
+            if parsed.limit == 0 { invalid_limit = true }
             pending.push(arg.clone())
         } else if arg == "--source" || arg == "--size" || arg == "--min-frequency" {
             i += 1
@@ -176,6 +185,11 @@ priv fn arguments(args: [str], registry: [Command]) -> Args fails { Invalid } {
         fail Invalid { message: "Expected a command" }
     }
     let cmd = registry[index]
+    if invalid_limit {
+        if cmd.name == "check" { parsed.limit = 0 }
+        else if missing_limit { fail Invalid { message: "Missing --limit value" } }
+        else { fail Invalid { message: "--limit must be a positive integer" } }
+    }
     for arg in pending {
         let found = false
         for opt in cmd.options {
@@ -221,18 +235,23 @@ priv fn diff(old: [Entry], new: [Entry]) -> str {
     log
 }
 
-priv fn run_cli() needs { std.sys.Dns, std.sys.Poll, std.sys.TlsRoots, std.sys.Net, std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock }
+priv fn run_cli() -> bool needs { std.sys.Dns, std.sys.Poll, std.sys.TlsRoots, std.sys.Net, std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock }
     fails { Invalid, std.sys.IoError, std.Malformed, csv.Error, yaml.Error, std.json.Bad } {
     let registry = commands()
     let args = arguments(std.os.args(), registry)?
+    if args.limit == 0 {
+        std.sys.Stdio.write_out("--limit must be a positive integer\n")?
+        return true
+    }
     if args.help {
         std.sys.Stdio.write_out(usage(registry, args.command))?
-        return
+        return false
     }
     let .Some(home) = std.sys.Env.var("HOME") else { fail Invalid { message: "HOME is not set" } }
     if home.is_empty() { fail Invalid { message: "HOME is not set" } }
     let .Some(index) = args.command else { fail Invalid { message: "Expected a command" } }
     match registry[index].handler {
+        .Check => { return check_command(args, home)? },
         .Setup => setup_command(args, home)?,
         .Gen => generate_command(args, home)?,
         .Output => output_command(args.config, home)?,
@@ -250,6 +269,7 @@ priv fn run_cli() needs { std.sys.Dns, std.sys.Poll, std.sys.TlsRoots, std.sys.N
             std.sys.Stdio.write_out(analyze(view, document.tokens, args.limit, args.baseline)?)?
         },
     }
+    false
 }
 
 priv fn generate_command(args: Args, home: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock }
@@ -302,7 +322,7 @@ priv fn generate_command(args: Args, home: str) needs { std.sys.Stdio, std.sys.F
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let error = try {
-            run_cli()?
+            if run_cli()? { return 1 }
             ""
         } catch {
             Invalid { message } => message,

@@ -1,0 +1,147 @@
+namespace chordgen
+
+priv struct TriggerCheck {
+    labels: Map<str,str>
+    blocked: bool = false
+}
+
+priv fn check_positions(cfg: Settings, mut report: CheckReport) -> bool {
+    let seen = Set.new<str>()
+    let order = Vec.new<str>()
+    let repeated = Set.new<str>()
+    for row in cfg.list("output.zmk.key_positions") {
+        for key in characters(row) {
+            if key == " " || key == "_" { continue }
+            if seen.insert(key.clone()) { order.push(key.clone()) }
+            else { repeated.insert(key.clone()) }
+        }
+    }
+    if repeated.is_empty() { return false }
+    let labels = Vec.new<str>()
+    for key in order {
+        if repeated.contains(key) { labels.push(prompt(key)) }
+    }
+    finding(mut report, "error", "export.zmk.positions",
+        "Repeated ZMK labels ambiguously resolve to the last position.", "[${std.text.join(labels, ", ")}]")
+    true
+}
+
+priv fn check_trigger(rules: ExportRules, chord: str, label: str, mut b: ExportBinding,
+    mut triggers: TriggerCheck, mut report: CheckReport) {
+    let code = "export.${rules.format}"
+    try { resolve_binding(rules, chord, mut b)? } catch {
+        MissingExportKey { key } => {
+            let message = match rules.format {
+                "qmk" => "Unknown QMK code to map '$key', add it to the chordgen config",
+                "kanata" => "Missing Kanata source key for ${prompt(key)} in output.kanata.key_mapping",
+                _ => "Unable to find key position for $key, is it in \"key_positions\"?",
+            }
+            if b.row.is_some() { message = "$label: $message" }
+            triggers.blocked = true
+            finding(mut report, "error", "$code.translation", "Configured key translation fails.", message)
+            return
+        },
+    }
+    // Kanata renders the prefix separately, but it belongs to the same physical trigger.
+    for key in b.prefix { b.keys.push(key.clone()) }
+    b.keys.sort()
+    for i in 0..b.keys.len() {
+        if trim_form(b.keys[i]).is_empty() || (i > 0 && b.keys[i] == b.keys[i-1]) {
+            triggers.blocked = true
+            finding(mut report, "error", "$code.binding", "A trigger contains empty or repeated resolved keys.", label)
+            break
+        }
+    }
+    // Preserve opaque aliases, including embedded separators.
+    let physical = std.json.encode(b.keys)
+    if triggers.labels.lookup(physical) is .Some(first) {
+        triggers.blocked = true
+        finding(mut report, "error", "$code.collision", "Multiple bindings resolve to the same trigger.", "$first; $label")
+    } else { triggers.labels.insert(physical, label.clone()) }
+}
+
+priv fn check_export(cfg: Settings, rules: ExportRules, entries: [Entry], mappings: Map<str,Mapping>,
+    mut report: CheckReport) {
+    let name = rules.format
+    let rows = export_rows(rules, entries)
+    if rows.omitted > 0 {
+        finding(mut report, "warning", "export.$name.omitted",
+            "Assigned rows omitted by the configured limit or training's incomplete final block.", "${rows.omitted} rows omitted")
+    }
+    if primary_only(rules) {
+        finding(mut report, "info", "export.$name.primary-only",
+            "This format exports primary forms only, not alt practice mappings.", "")
+    }
+    let triggers = TriggerCheck { labels: Map.new<str,str>() }
+    if name == "zmk" { triggers.blocked = check_positions(cfg, mut report) }
+    for p in export_punctuation(rules) {
+        let b = ExportBinding { text: "", keys: [] }
+        check_trigger(rules, p, "built-in punctuation ${prompt(p)}", mut b, mut triggers, mut report)
+    }
+    // The repertoire has one mapping per exact spelling. Count matches even if translation fails.
+    let selected = Set.new<str>()
+    for i in rows.selected {
+        let entry = entries[i]
+        let words = export_words(rules, entry)
+        let chord = canonical_key(entry.chord)
+        for slot in 0..words.len() {
+            let word = words[slot]
+            if word.is_empty() { continue }
+            if entry.category != "contraction" {
+                if mappings.lookup(word) is .Some(m) {
+                    if m.base == entry.word && m.slot == slot && canonical_key(m.chord) == chord {
+                        selected.insert(word.clone())
+                    }
+                }
+            }
+            if primary_only(rules) { continue }
+            for shifted in export_variants(rules, entry) {
+                let variant = if shifted { "shifted" } else { "normal" }
+                let label = "${prompt(entry.word)} + slot$slot -> ${prompt(word)} ($variant)"
+                let b = ExportBinding { row: .Some(i), slot, shifted, text: "", keys: [] }
+                check_trigger(rules, entry.chord, label, mut b, mut triggers, mut report)
+            }
+        }
+    }
+    let summary = "Export $name: "
+    if triggers.blocked { summary.push("BLOCKED; ") }
+    summary.push("${selected.len()}/${mappings.len()} practice mappings selected")
+    if triggers.blocked { summary.push(" (selection only, not usable coverage)") }
+    report.summary.push(summary)
+    let missing = Vec.new<str>()
+    for word in mappings.keys_view() {
+        if !selected.contains(word) { missing.push(word.clone()) }
+    }
+    missing.sort()
+    for word in missing {
+        let .Some(m) = mappings.lookup(word) else { continue }
+        if primary_only(rules) && m.slot != 0 { continue }
+        finding(mut report, "warning", "export.$name.coverage",
+            "Current practice mappings are absent from this configured export.",
+            "${prompt(word)}: ${prompt(m.base)} (${canonical_key(m.chord)}), slot ${m.slot}")
+    }
+}
+
+priv fn check_exports(cfg: Settings, entries: [Entry], mappings: Map<str,Mapping>, mut report: CheckReport) {
+    let formats = cfg.list("output.formats")
+    if formats.is_empty() {
+        finding(mut report, "info", "export.none", "No output formats enabled; export coverage not checked.", "")
+        return
+    }
+    let seen = Set.new<str>()
+    let qwerty = cfg.value("keyboard.type") == "standard" && cfg.value("keyboard.standard.layout") == "qwerty"
+    for name in formats {
+        if !seen.insert(name.clone()) { continue }
+        let rules = try { export_rules(cfg, name, qwerty)? } catch {
+            Invalid { message } => {
+                finding(mut report, "error", "config.invalid", "Invalid export configuration.", message)
+                continue
+            },
+            std.json.Bad { at, expected, .. } => {
+                finding(mut report, "error", "config.invalid", "Invalid export tables.", "Invalid JSON at $at, expected $expected")
+                continue
+            },
+        }
+        check_export(cfg, rules, entries, mappings, mut report)
+    }
+}

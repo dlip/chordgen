@@ -80,6 +80,7 @@ data = {
     "config_defaults": config.model_dump(mode="json"),
     "export_case": export_case,
     "export_alnum": intervals(str.isalnum),
+    "nondecimal_numeric": intervals(lambda c: c.isnumeric() and not c.isdecimal()),
     "document_alpha": intervals(str.isalpha),
     "typeable": _TYPEABLE_REPLACEMENTS,
 }

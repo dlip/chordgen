@@ -5,7 +5,13 @@ namespace chordgen
 priv fn validate_field(view: ConfigView, base: yaml.NodeId, id: yaml.NodeId,
                        key: str, mut cfg: Settings) fails { Invalid } {
     if view.explicit.kind(id) == .Scalar {
+        let tagged_float = numeric_tag(view.explicit, id, key)?
         if view.defaults.as_bool(base).is_some() {
+            let raw = cfg.value(key)
+            if !output_string(view.explicit, id, raw)? {
+                let n = report_number(view.explicit, id, raw, key)?
+                cfg.values.insert(key.clone(), if n == "-0" { "0" } else { n })
+            }
             match std.text.lower(cfg.value(key)) {
                 "y" | "t" => cfg.values.insert(key.clone(), "true"),
                 "n" | "f" => cfg.values.insert(key.clone(), "false"),
@@ -15,8 +21,25 @@ priv fn validate_field(view: ConfigView, base: yaml.NodeId, id: yaml.NodeId,
             let number = diagnostic_integer(view.explicit, id, key)?
             cfg.values.insert(key.clone(), "$number")
         } else if view.defaults.as_f64(base).is_some() {
-            if implicit_integer(view.explicit, id, key)? is .Some(number) {
-                cfg.values.insert(key.clone(), "$number")
+            let raw = cfg.value(key)
+            if (tagged_float || implicit_scalar(view.explicit, id)) && raw.contains(":") && !output_string(view.explicit, id, raw)? {
+                let number: f64 = 0.0
+                for part in raw.replace("_", "").split(":") {
+                    let n = try { std.num.parse_f64(part)? } catch { _ => fail Invalid { message: "Invalid number at $key" } }
+                    number = number * 60.0 + (if n < 0.0 { -n } else { n })
+                }
+                cfg.values.insert(key.clone(), if raw.starts_with("-") { "-$number" } else { "$number" })
+            } else if !output_string(view.explicit, id, raw)? {
+                if tagged_float || raw.contains(".") {
+                    cfg.values.insert(key.clone(), raw.replace("_", ""))
+                } else {
+                    let number = report_number(view.explicit, id, raw, key)?
+                    cfg.values.insert(key.clone(), number)
+                }
+            }
+            // Pydantic also accepts separators between decimal digits in strings.
+            if cfg.value(key).contains("_") {
+                cfg.values.insert(key.clone(), card_digits(cfg.value(key)))
             }
             let value = cfg.number(key)?
             if !std.f64.is_finite(value) || (key == "assignment.frequency_exponent" && value <= 0.0) {
@@ -30,6 +53,7 @@ priv fn validate_field(view: ConfigView, base: yaml.NodeId, id: yaml.NodeId,
         let tiers = Vec.new<str>()
         for i in 0..view.explicit.child_count(id) {
             let .Some(item) = view.explicit.at(id, i) else { break }
+            let _ = numeric_tag(view.explicit, item, key)?
             let cutoff = diagnostic_integer(view.explicit, item, key)?
             if cutoff <= previous { fail Invalid { message: "Tier cutoffs must increase from zero" } }
             previous = cutoff
@@ -50,47 +74,79 @@ priv fn implicit_scalar(doc: yaml.Doc, id: yaml.NodeId) -> bool {
     doc.scalar_style(id) == .Plain && !doc.tag(id).is_some()
 }
 
-priv fn legacy_boolean(value: str) -> Option<bool> {
-    match value {
-        "yes" | "Yes" | "YES" | "on" | "On" | "ON" => .Some(true),
-        "no" | "No" | "NO" | "off" | "Off" | "OFF" => .Some(false),
-        _ => .None,
+// PyYAML removes separators and a sign before choosing the radix.
+// Only then does integer conversion consume surrounding whitespace.
+priv fn tagged_integer(raw: str, key: str) -> i64 fails { Invalid } {
+    // Python integer conversion excludes ASCII information separators,
+    // even though word trimming treats them as whitespace.
+    for ch in raw.chars() {
+        if ch >= 28 && ch <= 31 { fail Invalid { message: "Invalid YAML integer at $key" } }
     }
+    let text = raw.replace("_", "")
+    let sign = if text.starts_with("-") { "-" } else { "" }
+    let digits = if text.starts_with("-") || text.starts_with("+") { text[1..].clone() } else { text }
+    if digits.is_empty() { fail Invalid { message: "Empty YAML integer at $key" } }
+    try {
+        if digits.starts_with("0") {
+            // PyYAML strips a binary or hex prefix before calling int(body,
+            // radix). That conversion itself allows one matching prefix.
+            let hex = digits.starts_with("0x")
+            let binary = digits.starts_with("0b")
+            let radix = if hex { 16u8 } else if binary { 2u8 } else { 8u8 }
+            let prefix = if hex { "0x" } else if binary { "0b" } else { "0o" }
+            let start = if hex || binary { 2u64 } else { 0u64 }
+            let body = card_digits(digits[start..])
+            let negative = body.starts_with("-")
+            let pos = if negative || body.starts_with("+") { 1u64 } else { 0u64 }
+            if std.text.lower(body[pos..]).starts_with(prefix) { pos += 2 }
+            if pos == body.len() || body.byte(pos) == '+' || body.byte(pos) == '-' {
+                fail Invalid { message: "Invalid YAML integer at $key" }
+            }
+            let polarity = if negative != (sign == "-") { "-" } else { "" }
+            return std.num.parse_i64_radix("$polarity${body[pos..]}", radix)?
+        }
+        let result = 0i64
+        for part in digits.split(":") {
+            let decimal = card_digits(part)
+            let value = std.num.parse_i64("$sign$decimal")?
+            result = std.i64.checked_add(std.i64.checked_mul(result, 60)?, value)?
+        }
+        result
+    } catch { _ => fail Invalid { message: "Invalid YAML integer at $key" } }
 }
 
-priv fn implicit_integer(doc: yaml.Doc, id: yaml.NodeId, key: str) -> Option<i64> fails { Invalid } {
-    if !implicit_scalar(doc, id) { return .None }
-    let value = scalar(doc, id)?
-    if doc.as_bool(id) is .Some(flag) { return .Some(if flag { 1i64 } else { 0i64 }) }
-    if legacy_boolean(value) is .Some(flag) { return .Some(if flag { 1i64 } else { 0i64 }) }
-    if value.starts_with("0x") { return doc.as_i64(id) }
-    let start = if value.starts_with("-") || value.starts_with("+") { 1u64 } else { 0u64 }
-    if value.len() <= start + 1 || value.byte(start) != '0' {
-        if !value.contains("_") { return doc.as_i64(id) }
-        if value.byte(start) < '1' || value.byte(start) > '9' { return .None }
-        let digits = std.text.replace(value, "_", "")
-        return try { .Some(std.num.parse_i64(digits)?) } catch {
-            std.Malformed { .. } => .None, std.Overflow { .. } => .None,
+priv fn report_number(doc: yaml.Doc, id: yaml.NodeId, raw: str, key: str) -> str fails { Invalid } {
+    if doc.tag(id) is .Some(tag) {
+        if std.bytes.eq(tag, "tag:yaml.org,2002:int") { return "${tagged_integer(raw, key)?}" }
+    }
+    output_number(doc, id, raw, key)?
+}
+
+// Explicit YAML tags take precedence over the plain-scalar resolver.
+priv fn numeric_tag(doc: yaml.Doc, id: yaml.NodeId, key: str) -> bool fails { Invalid } {
+    let .Some(tag) = doc.tag(id) else { return false }
+    if std.bytes.eq(tag, "tag:yaml.org,2002:float") { return true }
+    if std.bytes.eq(tag, "tag:yaml.org,2002:str") { return false }
+    let raw = scalar(doc, id)?
+    if std.bytes.eq(tag, "tag:yaml.org,2002:int") {
+        let _ = tagged_integer(raw, key)?
+        return false
+    } else if std.bytes.eq(tag, "tag:yaml.org,2002:bool") {
+        match std.text.lower(raw) {
+            "true" | "false" | "on" | "off" | "yes" | "no" => { return false },
+            _ => {}
         }
     }
-    let binary = value.byte(start + 1) == 'b'
-    let radix = if binary { 2i64 } else { 8i64 }
-    let first = start + (if binary { 2u64 } else { 1u64 })
-    if first == value.len() { return .None }
-    let number = 0i64
-    for i in first..value.len() {
-        if value.byte(i) == '_' { continue }
-        let digit = value.byte(i).to_i64() - 48
-        if digit < 0 || digit >= radix { return .None }
-        if number > std.i64.MAX / radix { fail Invalid { message: "Integer overflow at $key" } }
-        number = number * radix + digit
-    }
-    .Some(if value.starts_with("-") { -number } else { number })
+    fail Invalid { message: "Invalid YAML scalar at $key" }
 }
 
 priv fn diagnostic_integer(doc: yaml.Doc, id: yaml.NodeId, key: str) -> i64 fails { Invalid } {
-    if implicit_integer(doc, id, key)? is .Some(number) { return number }
-    let value = scalar(doc, id)?.trim()
+    let raw = scalar(doc, id)?
+    if !output_string(doc, id, raw)? {
+        let normalized = report_number(doc, id, raw, key)?
+        return try { std.num.parse_i64(normalized)? } catch { _ => fail Invalid { message: "Expected integer at $key" } }
+    }
+    let value = raw.trim()
     // Accept a zero fractional part without rounding fractional inputs to integers.
     let end = value.len()
     while end > 0 && value.byte(end - 1) == '0' { end -= 1 }
@@ -114,35 +170,9 @@ priv fn diagnostic_integer(doc: yaml.Doc, id: yaml.NodeId, key: str) -> i64 fail
 }
 
 priv fn require_string(doc: yaml.Doc, id: yaml.NodeId, key: str) fails { Invalid } {
-    if implicit_scalar(doc, id) {
-        let value = scalar(doc, id)?
-        // PyYAML emits 08, 0078 and 1e3 as plain strings. A float needs a decimal point.
-        if doc.is_null(id) || yaml_date(value) || implicit_integer(doc, id, key)?.is_some() ||
-            (value.contains(".") && doc.as_f64(id).is_some()) {
-            fail Invalid { message: "Expected string at $key" }
-        }
-    } else if doc.is_null(id) || doc.as_bool(id).is_some() || doc.as_f64(id).is_some() ||
-              doc.as_i64(id).is_some() {
+    if !output_string(doc, id, scalar(doc, id)?)? {
         fail Invalid { message: "Expected string at $key" }
     }
-}
-
-// PyYAML resolves YYYY-MM-DD as a date, including invalid dates that fail loading.
-priv fn yaml_date(value: str) -> bool {
-    if value.len() >= 19 && value.byte(4) == '-' {
-        return try {
-            let _ = std.time.parse_rfc3339(value)?
-            true
-        } catch { std.Malformed { .. } => false }
-    }
-    if value.len() != 10 { return false }
-    for i in 0..10 {
-        let ch = value.byte(i)
-        if i == 4 || i == 7 {
-            if ch != '-' { return false }
-        } else if ch < '0' || ch > '9' { return false }
-    }
-    true
 }
 
 // Direct YAML field lookup cannot see inherited settings such as gen.file.

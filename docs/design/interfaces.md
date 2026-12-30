@@ -121,7 +121,8 @@ Debug off drops any stale `debug` column.
 Debug on places it last in Blood, while Python keeps an existing debug column in its relative position among extras or appends it if missing.
 Both generators reject a dictionary with no data.
 Python generation uses a permissive dictionary reader and assumes valid rows.
-Blood skips a UTF-8 BOM, enforces strict quotes, requires a unique header with `word`, rejects surplus fields and fills missing cells with empty strings.
+Blood skips a UTF-8 BOM, enforces strict quotes, requires a unique header with `word`, and [checks record width](exports.md#standalone-check) before decoding cells.
+A missing optional column can use its default. A missing or surplus cell in a record is an error.
 Use [check](exports.md) before generation for stricter validation, including case-insensitive primary uniqueness.
 For duplicate primary spellings Python's prior-row lookup uses the last lowercased match, while Blood compares changes by position.
 

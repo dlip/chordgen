@@ -71,6 +71,9 @@
   including offline use of the same cached archives as Python.
 - Add [`chordgen-blood analyze`](commands/analyze.md) to measure coverage,
   suggest forms to learn and compare recall times for local prose and EPUBs.
+- Add [`chordgen-blood check`](commands/check.md) for read-only dictionary,
+  keyboard, binding and progress diagnostics. Standalone commands reject
+  CSV records whose cell count differs from the header.
 
 ## v2.3.0
 

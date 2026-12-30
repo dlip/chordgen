@@ -31,12 +31,20 @@ priv fn adjacent(a: u64, b: u64) -> bool {
     a + 1 == b || b + 1 == a
 }
 
+@derive(Copy)
+priv struct KeyCost {
+    effort: i64
+    columns: i64 = 0
+    rows: i64 = 0
+    changes: i64 = 0
+}
+
 // Reject impossible prefixes early. None of these conflicts can be
 // resolved by adding another key.
-priv fn extra_cost(kb: Keyboard, pressed: [u64], next: u64) -> Option<i64> {
+priv fn key_cost(kb: Keyboard, pressed: [u64], next: u64) -> Option<KeyCost> {
     if next >= kb.keys.len() { return .None }
     let key: view Key = kb.keys[next]
-    let total = key.effort
+    let total = KeyCost { effort: key.effort }
     let same_hand = false
     let same_direction = false
     for index in pressed {
@@ -51,37 +59,75 @@ priv fn extra_cost(kb: Keyboard, pressed: [u64], next: u64) -> Option<i64> {
         } else {
             if key.column == other.column && key.row < 3 && other.row < 3 {
                 if !adjacent(key.row, other.row) || kb.same_column == -1 { return .None }
-                total += kb.same_column
+                total.columns += 1
             }
             if key.row == other.row && key.finger == other.finger && adjacent(key.column, other.column) {
                 if kb.same_row == -1 { return .None }
-                total += kb.same_row
+                total.rows += 1
             }
         }
     }
     if same_hand && !same_direction {
         if kb.change == -1 { return .None }
-        total += kb.change
+        total.changes += 1
     }
     .Some(total)
 }
 
-priv fn emit_candidate(kb: Keyboard, pressed: [u64], cost: i64, mut out: Vec<Candidate>) {
+priv fn extra_cost(kb: Keyboard, pressed: [u64], next: u64) -> Option<i64> {
+    let .Some(cost) = key_cost(kb, pressed, next) else { return .None }
+    .Some(cost.effort + cost.columns * kb.same_column + cost.rows * kb.same_row + cost.changes * kb.change)
+}
+
+priv fn scissor_count(kb: Keyboard, pressed: [u64]) -> i64 {
     let top = [0i64, 0i64]
     let bottom = [0i64, 0i64]
-    let chord = ""
-    let indices = Vec.new<u64>()
     for index in pressed {
         let key: view Key = kb.keys[index]
         if key.row == 0 { top[key.hand] += 1 }
         if key.row == 2 { bottom[key.hand] += 1 }
-        chord.push(key.name)
-        indices.push(index)
     }
-    let scissors = std.num.min(top[0], bottom[0]) + std.num.min(top[1], bottom[1])
+    std.num.min(top[0], bottom[0]) + std.num.min(top[1], bottom[1])
+}
+
+// Check exactly the saved sequence without enumerating any subsets.
+priv fn violates_constraints(kb: Keyboard, pressed: [u64], scissors: i64) -> bool {
+    if scissors > 0 && kb.scissor == -1 { return true }
+    let total = KeyCost { effort: 0 }
+    for i in 0..pressed.len() {
+        let .Some(delta) = key_cost(kb, pressed[..i], pressed[i]) else { return true }
+        total.effort += delta.effort
+        total.columns += delta.columns
+        total.rows += delta.rows
+        total.changes += delta.changes
+    }
+    // Only the sign matters. Split penalties into signed halves so even
+    // extreme i64 settings can cancel exactly without overflowing a sum.
+    // Counts are bounded by pairs of distinct physical keys on the board.
+    let base = 4294967296i64
+    let high = 0i64
+    let low = total.effort
+    let penalties = [kb.same_column, kb.same_row, kb.change, kb.scissor]
+    let counts = [total.columns, total.rows, total.changes, scissors]
+    for i in 0..counts.len() {
+        high += (penalties[i] / base) * counts[i]
+        low += (penalties[i] % base) * counts[i]
+    }
+    high += low / base
+    high < 0 || (high == 0 && low % base < 0)
+}
+
+priv fn emit_candidate(kb: Keyboard, pressed: [u64], cost: i64, mut out: Vec<Candidate>) {
+    let scissors = scissor_count(kb, pressed)
     if scissors > 0 && kb.scissor == -1 { return }
     let score = cost + scissors * kb.scissor
     if score == -1 { return }
+    let chord = ""
+    let indices = Vec.new<u64>()
+    for index in pressed {
+        chord.push(kb.keys[index].name)
+        indices.push(index)
+    }
     // The host numbers keys in Unicode order.
     indices.sort()
     let key = ""

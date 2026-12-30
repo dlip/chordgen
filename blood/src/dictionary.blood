@@ -47,20 +47,26 @@ priv fn parse_dictionary(input: [u8], diagnostic: bool) -> Dictionary fails { In
     parse_rows(input, diagnostic, false)?
 }
 
-priv fn parse_rows(input: [u8], diagnostic: bool, exporting: bool) -> Dictionary fails { Invalid, csv.Error, std.Malformed } {
+// Skip physical blank data lines, but count a quoted empty cell as a record.
+priv fn next_csv(input: [u8], mut cursor: csv.Cursor, mut rec: csv.OwnedRecord, skip_blank: bool) -> bool fails { csv.Error } {
     let opts = csv.Options { strict_quotes: true }
+    while cursor.at < input.len() {
+        let start = cursor.at
+        if !cursor.next_record(input, opts, mut rec)?.is_some() { break }
+        if skip_blank && (input[start] == '\n' || input[start] == '\r') { continue }
+        return true
+    }
+    false
+}
+
+priv fn parse_rows(input: [u8], diagnostic: bool, exporting: bool) -> Dictionary fails { Invalid, csv.Error, std.Malformed } {
     let cursor = csv.Cursor.new(csv.bom_len(input), 1)
     let rec = csv.OwnedRecord.new()
     let header = Vec.new<str>()
     let canonical = columns()
     let data = Dictionary { extra: [], entries: [] }
-    while cursor.at < input.len() {
-        let start = cursor.at
-        if !cursor.next_record(input, opts, mut rec)?.is_some() { break }
-        // A physical blank data line is ignorable. A quoted empty cell is a record.
-        if rec.is_empty() || (rec.len() == 1 && rec.field(0).len() == 0) {
-            if (!diagnostic && !exporting) || (!header.is_empty() && input[start] != '"') { continue }
-        }
+    while next_csv(input, mut cursor, mut rec, !header.is_empty() || (!diagnostic && !exporting))? {
+        if header.is_empty() && !diagnostic && !exporting && rec.len() == 1 && rec.field(0).len() == 0 { continue }
         if header.is_empty() {
             for i in 0..rec.len() {
                 let name = std.text.from_utf8_slice(rec.field(i))?
@@ -81,37 +87,47 @@ priv fn parse_rows(input: [u8], diagnostic: bool, exporting: bool) -> Dictionary
             if exporting && !header.contains("chord") { fail Invalid { message: "Missing chord column" } }
             continue
         }
-        if diagnostic && rec.len() != header.len() { fail Invalid { message: "[csv.row] CSV cells do not match headers" } }
-        if rec.len() > header.len() { fail Invalid { message: "Too many CSV fields" } }
-        let cells = Map.new<str,str>()
-        for i in 0..rec.len() { cells.insert(header[i].clone(), std.text.from_utf8_slice(rec.field(i))?) }
-        if exporting && !cells.contains("chord") { fail Invalid { message: "Missing chord field" } }
-        if exporting && !cells.contains("word") { fail Invalid { message: "Missing word field" } }
-        let word = cells.lookup("word") ?? ""
+        let .Some(row) = dictionary_entry(rec, header, data.extra)? else {
+            if exporting && rec.len() < header.len() {
+                for field in header[rec.len()..] {
+                    if field == "chord" || field == "word" { fail Invalid { message: "Missing $field field" } }
+                }
+            }
+            fail Invalid { message: "[csv.row] CSV cells do not match headers" }
+        }
         if diagnostic {
-            if word.is_empty() { fail Invalid { message: "Empty dictionary word" } }
-            for ch in word.chars() {
+            if row.word.is_empty() { fail Invalid { message: "Empty dictionary word" } }
+            for ch in row.word.chars() {
                 if practice_space(ch) { fail Invalid { message: "Whitespace in dictionary word" } }
             }
         }
-        let chord = cells.lookup("chord") ?? ""
-        let frequency = cells.lookup("frequency") ?? ""
-        let pinned = std.text.lower((cells.lookup("pinned") ?? "").trim())
-        if !header.contains("pinned") {
-            pinned = if !chord.is_empty() && frequency.is_empty() { "true" } else { "false" }
-        }
-        let extra = Vec.new<str>()
-        for key in data.extra { extra.push(cells.lookup(key) ?? "") }
-        let lower = std.text.lower(word)
-        data.entries.push(Entry {
-            word, lower, chord, pinned, frequency, extra,
-            category: cells.lookup("category") ?? "",
-            alts: [cells.lookup("alt1") ?? "", cells.lookup("alt2") ?? "", cells.lookup("alt3") ?? ""],
-            debug: cells.lookup("debug") ?? ""
-        })
+        data.entries.push(move row)
     }
     if header.is_empty() || (!diagnostic && !exporting && data.entries.is_empty()) { fail Invalid { message: "No rows found in chords file" } }
     data
+}
+
+// Only decode complete records. Missing optional columns may default, missing cells may not.
+priv fn dictionary_entry(rec: csv.OwnedRecord, header: [str], extras: [str]) -> Option<Entry> fails { std.Malformed } {
+    if rec.len() != header.len() { return .None }
+    let cells = Map.new<str,str>()
+    for i in 0..rec.len() { cells.insert(header[i].clone(), std.text.from_utf8_slice(rec.field(i))?) }
+    let word = cells.lookup("word") ?? ""
+    let chord = cells.lookup("chord") ?? ""
+    let frequency = cells.lookup("frequency") ?? ""
+    let pinned = std.text.lower(trim_form(cells.lookup("pinned") ?? ""))
+    if !cells.contains("pinned") {
+        pinned = if !chord.is_empty() && frequency.is_empty() { "true" } else { "false" }
+    }
+    let extra = Vec.new<str>()
+    for key in extras { extra.push(cells.lookup(key) ?? "") }
+    let lower = std.text.lower(word)
+    .Some(Entry {
+        word, lower, chord, pinned, frequency, extra,
+        category: cells.lookup("category") ?? "",
+        alts: [cells.lookup("alt1") ?? "", cells.lookup("alt2") ?? "", cells.lookup("alt3") ?? ""],
+        debug: cells.lookup("debug") ?? ""
+    })
 }
 
 priv fn emit_row(mut out: std.bytes.Bytes, fields: [str]) {
