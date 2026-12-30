@@ -411,6 +411,7 @@ def test_protection_reports_all_winners_without_writes(protected_gen, flags):
 
 @pytest.mark.parametrize("rows,word,proposed", [
     ("dog,,false,,5,cats,,\ncat,ct,false,,4,cats,,\n", "cats", "record 1  dog  d  alt1"),
+    ("dog,,false,,5,cats,,\ncat,ct,false,,4,\u00a0cats\u2003,,\n", "cats", "record 1  dog  d  alt1"),
     ("cat,,false,noun,5,,,\nkitty,kt,false,,4,cats,,\n", "cats", "record 1  cat  c  alt1"),
     ("ran,rn,false,verb,4,running,,\nrunning,,false,,5,,,\n", "running", "record 2  running  r  primary"),
 ])
@@ -459,3 +460,193 @@ def test_protection_excludes_non_review_and_stale_forms(protected_gen):
     saved = json.loads(progress.read_text())
     assert saved["words"] == {"absent": words["absent"]}
     assert saved["speed_samples"] == saved["recall_speed_samples"] == []
+
+
+@pytest.mark.parametrize("version", [2, 3, 4])
+@pytest.mark.parametrize("layout", ["qwerty", "custom", "directional"])
+def test_native_difficult_matches_python(standalone, tmp_path, version, layout):
+    from fsrs import Card
+    from chordgen.analysis import analyze_difficulty, format_difficulty
+    from chordgen.chord import CSV_FIELDS, build_repertoire, mapping_fingerprints
+    from chordgen.config import Config
+    from chordgen.keyboard_view import resolve_keyboard_layout
+
+    folder = tmp_path / ".config/chordgen"
+    folder.mkdir(parents=True)
+    config = tmp_path / "profile.yaml"
+    keyboard = {"type": "directional"} if layout == "directional" else {}
+    if layout == "custom":
+        keyboard["standard"] = {"layout": "custom", "custom_layout": ["ct"]}
+    raw = {"gen": {"file": str(tmp_path / "words.csv"), "keyboard": keyboard}}
+    config.write_text(yaml.safe_dump({**raw, "train": {"leech_threshold": 0}}))
+    cfg = Config.model_validate(raw)
+    kind, keys = resolve_keyboard_layout(cfg)
+    rows = [
+        dict(zip(CSV_FIELDS, values.split(","))) for values in (
+            "Cat,tc,,noun,4,\u00a0cats\u2003,old,legacy",
+            "I,i,,,5,,,",
+            "é,e,,,2,,,",
+        )
+    ]
+    cfg.gen.file.write_text(",".join(CSV_FIELDS) + "\n" + "".join(",".join(row.values()) + "\n" for row in rows))
+    hashes = mapping_fingerprints(build_repertoire(rows), kind, keys)
+    card = Card().to_dict()
+    words = {
+        name: {"card": card, "mapping": fingerprint, "lapses": 8, "reps": 10,
+               "recall_seconds": [True, 0, -1, "5", None, 1, 2, 3, 4]}
+        for name, fingerprint in hashes.items()
+    }
+    words["cats"]["recall_seconds"] = [1, 2]
+    if version == 2:
+        words["cats"]["recall_seconds"].extend([float("nan"), float("inf"), -float("inf")])
+    words["cats"]["card"] = {**card, "state": 2.0, "due": "2024-01-01T12:00+00:00"}
+    words["Cat"]["card"] = {**card, "due": "20240101T120000Z", "last_review": "20231231"}
+    words["I"]["card"] = {**card, "due": "2024-W01-1", "last_review": "2024-01-02T12:00:00,123Z"}
+    words["é"]["card"] = {**card, "due": "2024-01-02T00:00:00+01:30:30"}
+    words["old"].update(mapping="stale", lapses=99)
+    del words["legacy"]["mapping"]
+    words["cat"] = words["Cat"]
+    progress = {"version": version, "words": words}
+    path = folder / "progress.json"
+    path.write_text(json.dumps(progress))
+    expected = analyze_difficulty(rows, progress, keyboard_kind=kind, keyboard_layout=keys, leech_threshold=0)
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    result = run_native(standalone, tmp_path, "difficult", "--config", config, "--limit", "2")
+    assert "[config.legacy]" in result.stdout
+    assert "[leech]" not in result.stdout
+    def evidence_lines(report):
+        prefixes = ("Progress:", "  ", "Most lapses", "Longest unassisted", "Current forms")
+        return [line for line in report.splitlines() if line.startswith(prefixes)]
+
+    assert evidence_lines(result.stdout) == evidence_lines(format_difficulty(expected, 2))
+    assert {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == before
+    words.update(removed=None, bad={"card": {"state": 2}}, broken={**words["Cat"], "reps": False},
+                 date={"card": {**card, "due": "2023-02-29"}}, avg={**words["Cat"], "wpm_ewma": "bad"})
+    path.write_text(json.dumps(progress))
+    original = path.read_bytes()
+    threshold = {2: "010", 3: "8.0", 4: "8"}[version]
+    config.write_text(yaml.safe_dump(raw) + f"learn: {{leech_threshold: {threshold}}}\n")
+    result = run_native(standalone, tmp_path, "-c", config, "difficult", check=False)
+    assert result.returncode == 1
+    assert "4 current, 1 unknown identity, 1 changed, 1 unavailable, 5 invalid" in result.stdout
+    assert "'cats': 'tc1'; base 'Cat', alt1; 8 lapses, 10 reviews [leech]; median recall 1.50s (n=2)" in result.stdout
+    for key in ["removed", "bad", "broken", "date", "avg"]:
+        assert repr(key) in result.stdout
+    assert path.read_bytes() == original
+
+
+def test_native_difficult_input_boundaries(standalone, tmp_path):
+    for flags in [[], ["0"], ["-1"], ["1.5"], ["18446744073709551616"]]:
+        result = run_native(standalone, tmp_path, "difficult", "--limit", *flags, check=False)
+        assert result.returncode == 1 and "--limit" in result.stderr
+    assert "--limit" in run_native(standalone, tmp_path, "difficult", "--help").stdout
+    assert not list(tmp_path.iterdir())
+    folder = tmp_path / ".config/chordgen"
+    folder.mkdir(parents=True)
+    config = folder / "config.yaml"
+    config.write_text("gen: {file: absent/words.csv}")
+    assert run_native(standalone, tmp_path, "difficult", check=False).returncode == 1
+    assert not (tmp_path / "absent").exists()
+    config.write_text("{}")
+    csv = folder / "chords.csv"
+    header = "word,chord,category,frequency,alt1,alt2,alt3,extra\n"
+    for invalid in ["word,chord\n", header + "a,b,,,,,\n", header + "bad word,b,,,,,,\n",
+                    header + '""\n', header + "bad\u00a0word,b,,,,,,\n", header + "bad\u2003word,c,,,,,,\n",
+                    header.replace("extra", "word"), header.replace("extra", " "), header.replace("extra", "\u2003")]:
+        csv.write_text(invalid)
+        assert run_native(standalone, tmp_path, "difficult", check=False).returncode == 1
+    csv.write_text(header + "\n")
+    out = run_native(standalone, tmp_path, "difficult").stdout
+    assert "[csv.legacy-pins]" in out and "[progress.absent]" in out
+    assert "Most lapses: 0 forms" in out and "Not enough unassisted" in out
+    path = folder / "progress.json"
+    assert not path.exists()
+    for payload in ["{", "[]", '{"version":1}', '{"version":4,"daily":{}}',
+                    '{"version":4,"words":[]}', '{"version":3,"speed_samples":1}']:
+        path.write_text(payload)
+        result = run_native(standalone, tmp_path, "difficult", check=False)
+        assert result.returncode == 1 and "Most lapses" not in result.stdout
+        assert path.read_text() == payload
+
+
+@pytest.mark.parametrize(("primary", "alt"), [("ΟΣ", "ος"), ("İ", "i\u0307")])
+def test_native_history_superseded_unicode_alt(standalone, tmp_path, primary, alt):
+    from chordgen.chord import PracticeMapping
+    from chordgen.keyboards.standard import LAYOUTS
+
+    folder = tmp_path / ".config/chordgen"
+    folder.mkdir(parents=True)
+    (folder / "config.yaml").write_text("{}")
+    csv = folder / "chords.csv"
+    csv.write_text(HEADER + f"dog,d,true,,3,{alt},,\n{primary},a,true,,3,,,\n")
+    progress = folder / "progress.json"
+    rows = [list(r) for r in LAYOUTS["qwerty"]]
+    card = review()
+    card["mapping"] = PracticeMapping(alt, "dog", "d", 1).fingerprint("standard", rows)
+    progress.write_text(json.dumps({"version": 4, "words": {alt: card}}))
+    original = csv.read_bytes(), progress.read_bytes()
+    out = run_native(standalone, tmp_path, "difficult").stdout
+    assert "0 current, 0 unknown identity, 0 changed, 1 unavailable" in out
+    assert "Most lapses: 0 forms" in out
+    run_native(standalone, tmp_path, "gen", "--preserve-learned", "--dry-run")
+    assert (csv.read_bytes(), progress.read_bytes()) == original
+
+
+def test_native_difficult_raw_settings(standalone, tmp_path, monkeypatch):
+    from chordgen import srs
+    from chordgen.check import read_inputs
+    from chordgen.config import Config, save_config
+
+    folder = tmp_path / ".config/chordgen"
+    folder.mkdir(parents=True)
+    config = folder / "config.yaml"
+    csv = folder / "chords.csv"
+    csv.write_text(HEADER + "cat,ct,true,,4,,,\n")
+    monkeypatch.setattr(srs, "PROGRESS_FILE", folder / "progress.json")
+    settings = Config.model_validate({"gen": {"file": str(csv), "ignore_words": ["08", "0078", "1e3"]}})
+    save_config(settings, config)
+    assert not read_inputs(config)[3].has_errors
+    assert "Most lapses: 0 forms" in run_native(standalone, tmp_path, "difficult").stdout
+    for text in [
+        "gen: {debug: y}", "learn: {leech_threshold: 1_0}", "learn: {leech_threshold: 0x8}",
+        "theme: 2024-01-01", "gen: {ignore_words: [on]}", 'learn: {leech_threshold: "8."}',
+        "learn: {leech_threshold: 8.0}", "learn: {leech_threshold: 010}",
+    ]:
+        config.write_text(f"gen: {{file: {csv}}}\n{text}" if not text.startswith("gen:")
+                          else text.replace("gen: {", f"gen: {{file: {csv}, "))
+        _, _, _, diagnostics = read_inputs(config)
+        result = run_native(standalone, tmp_path, "difficult", check=False)
+        assert result.returncode == int(diagnostics.has_errors), text
+        assert ("Most lapses:" in result.stdout) == (not diagnostics.has_errors), text
+    config.write_text("defaults: &d {file: absent.csv}\ngen: {<<: *d}\n")
+    result = run_native(standalone, tmp_path, "difficult", check=False)
+    assert result.returncode == 1 and "Most lapses:" not in result.stdout
+
+
+@pytest.mark.parametrize("separator", ["·", "·"])
+def test_history_sigma_context_preserves_learned_alt(protected_gen, separator):
+    from chordgen.chord import PracticeMapping
+    from chordgen.keyboards.standard import LAYOUTS
+
+    run, error, _, csv, progress = protected_gen
+    rows = [list(r) for r in LAYOUTS["qwerty"]]
+    primary = f"ΟΣ{separator}Α"
+    alt = f"ος{separator}α"
+    csv.write_text(HEADER + f"bird,bd,false,,5,{alt},,\n{primary},a,true,,4,,,\n")
+    card = review()
+    card["mapping"] = PracticeMapping(alt, "bird", "bd", 1).fingerprint("standard", rows)
+    progress.write_text(json.dumps({"version": 4, "words": {alt: card}}))
+    code, _, err = run("--yes")
+    assert code == 0, err
+    assert f"bird,bd,false,,5,{alt},," in csv.read_text()
+    assert json.loads(progress.read_text())["words"][alt] == card
+
+    # With a non-final sigma the new assignment really would steal the alt.
+    alt = primary.lower()
+    csv.write_text(HEADER + f"cat,,false,,3,{primary},,\ndog,d,false,,4,{alt},,\n")
+    card["mapping"] = PracticeMapping(alt, "dog", "d", 1).fingerprint("standard", rows)
+    progress.write_text(json.dumps({"version": 4, "words": {alt: card}}))
+    before = csv.read_bytes(), progress.read_bytes()
+    code, _, err = run("--yes")
+    assert code == error and "Cannot preserve learned mapping" in err
+    assert (csv.read_bytes(), progress.read_bytes()) == before

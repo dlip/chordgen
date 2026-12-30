@@ -1,7 +1,7 @@
 namespace chordgen
 
 @derive(Copy)
-priv enum Handler { Gen }
+priv enum Handler { Gen, Difficult }
 
 priv struct Command {
     name: str
@@ -31,6 +31,13 @@ priv fn commands() -> Vec<Command> {
                 Flag { name: "--yes", alias: "-y", description: "Accept learned changes (default: prompt)" }
             ],
             handler: .Gen
+        },
+        Command {
+            name: "difficult", purpose: "Report lapses and slow unassisted recalls",
+            usage: "difficult [--limit N]",
+            destinations: "Read gen.file and ~/.config/chordgen/progress.json. Write the report to stdout.",
+            options: [Flag { name: "--limit", description: "N  Maximum forms per ranking (default: 10)" }],
+            handler: .Difficult
         }
     ]
 }
@@ -40,6 +47,7 @@ priv struct Args {
     config: str = "~/.config/chordgen/config.yaml"
     help: bool = false
     flags: Set<str>
+    limit: u64 = 10
     positional: Vec<str> = []
 }
 
@@ -82,6 +90,12 @@ priv fn arguments(args: [str], registry: [Command]) -> Args fails { Invalid } {
                 fail Invalid { message: "Missing config path" }
             }
             parsed.config = args[i].clone()
+        } else if arg == "--limit" {
+            i += 1
+            if i == args.len() { fail Invalid { message: "Missing --limit value" } }
+            parsed.limit = std.num.parse_u64(args[i]) ?? 0
+            if parsed.limit == 0 { fail Invalid { message: "--limit must be a positive integer" } }
+            pending.push(arg.clone())
         } else if arg.starts_with("-") {
             pending.push(arg.clone())
         } else if parsed.command.is_some() {
@@ -153,6 +167,7 @@ priv fn run_cli() needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock 
     let .Some(index) = args.command else { fail Invalid { message: "Expected a command" } }
     match registry[index].handler {
         .Gen => generate_command(args, home)?,
+        .Difficult => difficult_command(args, home)?,
     }
 }
 
