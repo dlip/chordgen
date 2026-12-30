@@ -1,0 +1,181 @@
+namespace chordgen
+
+priv struct Document {
+    title: str
+    original: Vec<u8>
+    starts: Vec<u64> = []
+    tokens: Vec<DocumentToken> = []
+}
+
+priv struct DocumentToken {
+    display: str
+    word: bool
+    key: str
+    paragraph: u64
+}
+
+priv fn document_name(path: str) -> (str, str) {
+    let start = 0u64
+    let dot = path.len()
+    for i in 0..path.len() {
+        if path.byte(i) == 47 {
+            start = i + 1
+            dot = path.len()
+        } else if path.byte(i) == 46 && i > start && i + 1 < path.len() {
+            dot = i
+        }
+    }
+    (path[start..dot].clone(), std.text.lower(path[dot..].clone()))
+}
+
+priv fn typeable_text(text: str, replacements: Map<str,str>) -> str {
+    let result = ""
+    for ch in text.chars() {
+        if ch < 128 {
+            std.text.push_char(mut result, ch)
+        } else {
+            let raw = ""
+            std.text.push_char(mut raw, ch)
+            result.push(replacements.lookup(raw) ?? raw)
+        }
+    }
+    std.text.replace(std.text.replace(result, "\r\n", "\n"), "\r", "\n")
+}
+
+priv fn document_token(display: str, paragraph: u64, alpha: [u64]) -> DocumentToken {
+    let word = false
+    let key = ""
+    let end = 0u64
+    for ch in display.chars() {
+        let lower = std.text.lower_char(ch)
+        if lower >= 97 && lower <= 122 {
+            word = true
+            std.text.push_char(mut key, lower)
+            end = key.len()
+        } else if ch == 39 && end > 0 {
+            std.text.push_char(mut key, ch)
+        } else if !word && ch >= 128 {
+            // Python str.isalpha includes letters without an ASCII lookup key.
+            let code = ch.to_u64()
+            word = std.slice.partition_point(alpha, |v: u64| -> bool { v <= code }) % 2 == 1
+        }
+    }
+    DocumentToken { display: display.clone(), word, key: key[..end].clone(), paragraph }
+}
+
+priv fn append_document_part(mut doc: Document, text: str, alpha: [u64]) {
+    // Each EPUB item begins a paragraph. Within an item only two or more
+    // newlines separated by whitespace start another one.
+    let lines = 2u64
+    let start = 0u64
+    let at = 0u64
+    while at < text.len() {
+        let ch = std.text.decode_char(text, at)
+        if std.text.is_whitespace(ch.c) || (ch.c >= 28 && ch.c <= 31) {
+            if start < at {
+                doc.tokens.push(document_token(text[start..at].clone(), doc.starts.len() - 1, alpha))
+            }
+            if ch.c == 10 { lines += 1 }
+            start = at + ch.len
+        } else if start == at {
+            if lines >= 2 { doc.starts.push(doc.tokens.len()) }
+            lines = 0
+        }
+        at += ch.len
+    }
+    if start < at {
+        doc.tokens.push(document_token(text[start..at].clone(), doc.starts.len() - 1, alpha))
+    }
+}
+
+priv fn read_document(path: str) -> Document needs { std.sys.Fs } fails { Invalid } {
+    let (stem, suffix) = document_name(path)
+    if suffix != "" && suffix != ".txt" && suffix != ".md" && suffix != ".epub" {
+        fail Invalid { message: "$path: Unsupported book format: $suffix" }
+    }
+    let original = try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError { kind, .. } => fail Invalid { message: "$path: Cannot read document ($kind)" }
+    }
+    let (title, parts) = if suffix == ".epub" {
+        try { epub_parts(original, stem)? } catch {
+            Invalid { message } => fail Invalid { message: "$path: $message" }
+        }
+    } else {
+        let plain: Vec<str> = [std.text.from_utf8_lossy(original)]
+        (stem, plain)
+    }
+    let doc = Document { title, original: move original }
+    try {
+        let replacements = std.json.decode<Map<str,str>>(typeable_data())?
+        let alpha = std.json.decode<Vec<u64>>(document_alpha_data())?
+        for part in parts {
+            append_document_part(mut doc, typeable_text(part, replacements), alpha)
+        }
+    } catch {
+        std.json.Bad { .. } => fail Invalid { message: "$path: Invalid document tables" }
+    }
+    doc
+}
+
+test "document keeps Markdown, punctuation and paragraph positions" {
+    provide { std.sys.MemFs } {
+        let text = " \r\n# “café”—ﬁrst…\r\nwell-read\r \t\r\n‘Don’t’ 123 猫 👋 \n\n"
+        std.sys.write_text("chapter.1.Md", text)?
+        let doc = read_document("chapter.1.Md")?
+        assert doc.title == "chapter.1" && std.text.from_utf8_lossy(doc.original) == text
+        assert doc.starts.len() == 2 && doc.starts[0] == 0 && doc.starts[1] == 3
+        assert doc.tokens.len() == 7 && !doc.tokens[0].word
+        assert doc.tokens[1].display == "\"cafe\"-first..." && doc.tokens[1].key == "cafefirst"
+        assert doc.tokens[2].key == "wellread" && doc.tokens[2].paragraph == 0
+        assert doc.tokens[3].key == "don't" && doc.tokens[3].paragraph == 1
+        assert !doc.tokens[4].word && doc.tokens[5].word && doc.tokens[5].key == ""
+        assert !doc.tokens[6].word
+    }
+}
+
+test "document normalizes invisible characters, expansions and whitespace before splitting" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text(".notes", "﻿Æ​on 12°\n　\nKelvin　'''a—'b'' 🐱")?
+        let doc = read_document(".notes")?
+        assert doc.title == ".notes" && doc.starts.len() == 2 && doc.starts[1] == 3
+        assert doc.tokens.len() == 6 && doc.tokens[0].display == "AEon"
+        assert doc.tokens[1].display == "12" && doc.tokens[2].display == "degrees"
+        assert doc.tokens[3].display == "Kelvin" && doc.tokens[3].key == "kelvin"
+        assert doc.tokens[4].key == "a'b" && !doc.tokens[5].word
+    }
+}
+
+test "document part boundaries skip empty items and retain final tokens" {
+    let doc = Document { title: "Book", original: [] }
+    let alpha = std.json.decode<Vec<u64>>(document_alpha_data())?
+    for part in ["", "one", "  \n\n", "two\nthree"] {
+        append_document_part(mut doc, part, alpha)
+    }
+    assert doc.starts.len() == 2 && doc.starts[1] == 1 && doc.tokens.len() == 3
+    assert doc.tokens[2].display == "three" && doc.tokens[2].paragraph == 1
+}
+
+test "document errors name the input and reason" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("broken.EPUB", "not a zip")?
+        for path in ["missing.txt", "unsupported.pdf", "broken.EPUB"] {
+            let reason = try {
+                let _ = read_document(path)?
+                ""
+            } catch { Invalid { message } => message }
+            assert reason.contains(path) && reason.len() > path.len() + 2
+            if path == "unsupported.pdf" { assert reason.contains("Unsupported") }
+        }
+    }
+}
+
+test "document replaces malformed UTF-8 and retains original bytes" {
+    provide { std.sys.MemFs } {
+        let data: Vec<u8> = [65, 226, 130, 32, 240, 159]
+        std.sys.Fs.write("draft.TXT", data)?
+        let doc = read_document("draft.TXT")?
+        assert std.bytes.eq(doc.original, data) && doc.title == "draft"
+        assert doc.tokens.len() == 2 && doc.tokens[0].display == "A�"
+        assert doc.tokens[0].key == "a" && !doc.tokens[1].word
+    }
+}

@@ -69,6 +69,8 @@
   [`chordgen-blood output`](commands/output.md) from the saved dictionary.
 - Add [standalone setup](commands/setup.md) for SUBTLEX-US and SUBTLEX-UK,
   including offline use of the same cached archives as Python.
+- Add [`chordgen-blood analyze`](commands/analyze.md) to measure coverage,
+  suggest forms to learn and compare recall times for local prose and EPUBs.
 
 ## v2.3.0
 

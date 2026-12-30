@@ -1,7 +1,7 @@
 namespace chordgen
 
 @derive(Copy)
-priv enum Handler { Gen, Difficult, Output, Setup }
+priv enum Handler { Gen, Analyze, Difficult, Output, Setup }
 
 priv struct Command {
     name: str
@@ -45,6 +45,17 @@ priv fn commands() -> Vec<Command> {
             handler: .Gen
         },
         Command {
+            name: "analyze", purpose: "Measure dictionary and learned coverage of a local text",
+            usage: "analyze TEXT [--limit N] [--baseline-wpm FLOAT]",
+            destinations: "Read TXT, Markdown, extensionless text or EPUB, gen.file and ~/.config/chordgen/progress.json. Write the report to stdout.",
+            max_positionals: 1,
+            options: [
+                Flag { name: "--limit", description: "N  Maximum entries per list (default: 20)" },
+                Flag { name: "--baseline-wpm", description: "FLOAT  Compare recall with ordinary typing (default: omit)" }
+            ],
+            handler: .Analyze
+        },
+        Command {
             name: "difficult", purpose: "Report lapses and slow unassisted recalls",
             usage: "difficult [--limit N]",
             destinations: "Read gen.file and ~/.config/chordgen/progress.json. Write the report to stdout.",
@@ -69,6 +80,7 @@ priv struct Args {
     size: i64 = 2000
     minimum: f64 = 3.0
     limit: u64 = 10
+    baseline: f64 = 0.0
     positional: Vec<str> = []
 }
 
@@ -111,6 +123,16 @@ priv fn arguments(args: [str], registry: [Command]) -> Args fails { Invalid } {
                 fail Invalid { message: "Missing config path" }
             }
             parsed.config = args[i].clone()
+        } else if arg == "--baseline-wpm" {
+            i += 1
+            if i == args.len() { fail Invalid { message: "Missing --baseline-wpm value" } }
+            parsed.baseline = try { std.num.parse_f64(args[i])? } catch {
+                _ => { fail Invalid { message: "Invalid --baseline-wpm" } }
+            }
+            if !std.f64.is_finite(parsed.baseline) || parsed.baseline <= 0.0 {
+                fail Invalid { message: "--baseline-wpm must be finite and positive" }
+            }
+            pending.push(arg.clone())
         } else if arg == "--limit" {
             i += 1
             if i == args.len() { fail Invalid { message: "Missing --limit value" } }
@@ -164,6 +186,10 @@ priv fn arguments(args: [str], registry: [Command]) -> Args fails { Invalid } {
         }
         if !found { fail Invalid { message: "Unexpected option $arg for ${cmd.name}" } }
     }
+    if cmd.name == "analyze" {
+        if !parsed.help && parsed.positional.is_empty() { fail Invalid { message: "Expected TEXT" } }
+        if !parsed.flags.contains("--limit") { parsed.limit = 20 }
+    }
     if parsed.positional.len() > cmd.max_positionals {
         fail Invalid { message: "Unexpected argument ${parsed.positional[cmd.max_positionals]}" }
     }
@@ -211,6 +237,18 @@ priv fn run_cli() needs { std.sys.Dns, std.sys.Poll, std.sys.TlsRoots, std.sys.N
         .Gen => generate_command(args, home)?,
         .Output => output_command(args.config, home)?,
         .Difficult => difficult_command(args, home)?,
+        .Analyze => {
+            let document = read_document(expand(args.positional[0], home))?
+            let (view, _) = report_history(args, home, false)?
+            for word in view.entries.keys_view() {
+                if view.entries.lookup(word) is .Some(entry) {
+                    if entry.identity == .InvalidCard {
+                        fail Invalid { message: "[progress.card] ${prompt(word)}: ${entry.error}" }
+                    }
+                }
+            }
+            std.sys.Stdio.write_out(analyze(view, document.tokens, args.limit, args.baseline)?)?
+        },
     }
 }
 

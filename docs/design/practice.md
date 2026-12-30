@@ -265,7 +265,7 @@ The summary flags a new record and displays at most five scores with UTC dates.
 
 Book and analyze accept case-insensitive `.txt`, `.md`, extensionless text or `.epub` and reject other extensions.
 Read plain text as UTF-8 with replacement, leaving Markdown syntax in place.
-EbookLib supplies EPUB document items in enumeration order, potentially including navigation text.
+In Python, EbookLib supplies EPUB document items in enumeration order, potentially including navigation text.
 Beautiful Soup's HTML parser extracts each item's text with newline separators.
 Use the first Dublin Core title if present and nonempty, otherwise the file stem.
 Apply the [character substitution table](https://github.com/dlip/chordgen/blob/7dc193d09bddf1f7d2f30aab2eca5c1b5e4004d8/src/chordgen/book.py#L64-L176) before splitting, preserving unmapped characters.
@@ -275,6 +275,20 @@ Keep whitespace-separated tokens with their paragraph index and record each para
 A token is typeable as a word if it contains any alphabetic character.
 Build its lookup key by lowercasing, joining all runs of ASCII letters and apostrophes and trimming outer apostrophes.
 Thus `well-read` becomes `wellread`, `don't` retains its apostrophe and a word with no usable key can still require typing.
+
+### Native document reader
+
+The standalone reader converts a local path into a title, ordered paragraph starts and a flat sequence of tokens with display text, word flag, lookup key and paragraph number.
+The reader also retains the original file identity for [resume state](#resume-state).
+Use the same normalization, paragraph splitting and token order as the shared text loader above, including punctuation-only tokens.
+The typeable-character substitutions ship as embedded data.
+
+For EPUB, the same in-process ZIP reader used for vocabulary archives opens the container, package metadata and referenced documents.
+Resolve members relative to their containing document and enumerate document items in the Python reader's order, including navigation documents where present.
+Decode entities, extract visible text with newline separators and split each document independently into paragraphs.
+Ignore external resources and never execute scripts or fetch content.
+Bad archives, missing required documents, unsupported formats and unreadable paths fail with a filename and reason.
+No partially parsed book becomes a saved session.
 
 ### Cursor and feedback
 
@@ -330,6 +344,15 @@ These writes have no locking, rollback or background retry, so concurrent sessio
 Blood generation alone uses its own pretty JSON writer with non-ASCII escaping and the [staged save procedure](interfaces.md#save-failures).
 
 ## Text analysis
+
+`chordgen-blood analyze TEXT [--limit N] [--baseline-wpm FLOAT]` consumes the [shared text loader](#shared-text-loader), dictionary repertoire and read-only history view.
+Use the same analysis for local TXT, Markdown, extensionless text and EPUB.
+Report totals, assigned and learned percentages to one decimal place, legacy warnings, both frequency lists, next forms, unmeasured count and optional timing comparisons in that order.
+Show empty lists explicitly and distinguish missing measurements from measured zero savings.
+Use two decimal places for estimated seconds and include sample counts.
+A missing baseline still permits coverage and learning recommendations.
+Reject a nonpositive limit or a supplied nonpositive or nonfinite WPM before producing estimates.
+No report saves a cursor or grades a card.
 
 [Analyze](../commands/analyze.md) counts only word tokens with usable lookup keys, including repeated occurrences.
 Report total and distinct words, assigned primary and alt counts, and learned coverage over the same token denominator.

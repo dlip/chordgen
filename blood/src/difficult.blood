@@ -165,7 +165,7 @@ priv fn report_mappings(cfg: Settings, entries: [Entry]) -> Map<str,Mapping> fai
     practice_mappings(entries, kind, rows)
 }
 
-priv fn difficult_command(args: Args, home: str) needs { std.sys.Stdio, std.sys.Fs }
+priv fn report_history(args: Args, home: str, notices: bool) -> (History, Settings) needs { std.sys.Stdio, std.sys.Fs }
     fails { Invalid, std.sys.IoError } {
     let path = expand(args.config, home)
     let cfg = try {
@@ -173,7 +173,7 @@ priv fn difficult_command(args: Args, home: str) needs { std.sys.Stdio, std.sys.
         let settings = diagnostic_settings(text)?
         let doc = yaml.parse(text)?
         if doc.root_id() is .Some(root) {
-            if doc.get(root, "train").is_some() && !doc.get(root, "learn").is_some() {
+            if notices && doc.get(root, "train").is_some() && !doc.get(root, "learn").is_some() {
                 std.sys.Stdio.write_out("[config.legacy] Legacy train settings interpreted as learn.\n")?
             }
         }
@@ -187,11 +187,11 @@ priv fn difficult_command(args: Args, home: str) needs { std.sys.Stdio, std.sys.
         Invalid { message } => { fail Invalid { message } },
         _ => { fail Invalid { message: "[csv.invalid] Cannot read dictionary $file" } },
     }
-    if data.legacy { std.sys.Stdio.write_out("[csv.legacy-pins] Legacy blank-frequency pins interpreted in memory.\n")? }
+    if notices && data.legacy { std.sys.Stdio.write_out("[csv.legacy-pins] Legacy blank-frequency pins interpreted in memory.\n")? }
     let progress_path = "$home/.config/chordgen/progress.json"
     let raw = try { std.sys.Fs.read_text(progress_path)? } catch {
         std.sys.IoError { kind: .NotFound, .. } => {
-            std.sys.Stdio.write_out("[progress.absent] No saved learning progress; fresh learning state.\n")?
+            if notices { std.sys.Stdio.write_out("[progress.absent] No saved learning progress; fresh learning state.\n")? }
             "{\"version\":4}"
         },
         _ => { fail Invalid { message: "[progress.invalid] Cannot read $progress_path" } },
@@ -200,6 +200,12 @@ priv fn difficult_command(args: Args, home: str) needs { std.sys.Stdio, std.sys.
         Invalid { message } => { fail Invalid { message } },
         _ => { fail Invalid { message: "[progress.invalid] Invalid JSON in $progress_path" } },
     }
+    (view, cfg)
+}
+
+priv fn difficult_command(args: Args, home: str) needs { std.sys.Stdio, std.sys.Fs }
+    fails { Invalid, std.sys.IoError } {
+    let (view, cfg) = report_history(args, home, true)?
     let (report, partial) = difficulty(view, args.limit, cfg.integer("learn.leech_threshold")?)?
     std.sys.Stdio.write_out(report)?
     if partial { fail Invalid { message: "[progress.card] Malformed learning cards excluded" } }

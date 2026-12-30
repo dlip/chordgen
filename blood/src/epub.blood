@@ -1,0 +1,371 @@
+namespace chordgen
+
+// Container paths start at the ZIP root. OPF hrefs start at the package
+// directory. Decode before resolving dot segments, never consult the host.
+priv fn epub_path(package_path: str, href: str) -> str fails { Invalid } {
+    let bytes: [u8] = href
+    let decoded = std.bytes.Bytes.new()
+    let i = 0u64
+    while i < bytes.len && bytes[i] != '#' && bytes[i] != '?' {
+        if bytes[i] == '%' {
+            if i + 2 >= bytes.len { fail Invalid { message: "Incomplete EPUB escape" } }
+            let hi = std.enc.HEX_VALUES[bytes[i + 1].to_u64()]
+            let lo = std.enc.HEX_VALUES[bytes[i + 2].to_u64()]
+            if hi > 15 || lo > 15 { fail Invalid { message: "Invalid EPUB escape" } }
+            decoded.push_byte((hi << 4) | lo)
+            i += 3
+        } else {
+            decoded.push_byte(bytes[i])
+            i += 1
+        }
+    }
+    let path = try { decoded.to_str()? } catch { _ => { fail Invalid { message: "Invalid EPUB path encoding" } } }
+    if path.is_empty() || path.starts_with("/") || path.contains("\\") || path.contains(":") {
+        fail Invalid { message: "Invalid EPUB path $href" }
+    }
+    let parts = package_path.split("/")
+    let _ = parts.pop() ?? ""
+    for part in path.split("/") {
+        if part == "." { continue }
+        if part == ".." {
+            if parts.is_empty() { fail Invalid { message: "EPUB path escapes archive" } }
+            let _ = parts.pop() ?? ""
+        } else {
+            parts.push(part.clone())
+        }
+    }
+    let name = std.text.join(parts, "/")
+    if !safe_path(name) { fail Invalid { message: "Invalid EPUB member" } }
+    name
+}
+
+priv struct EpubXml {
+    scanner: xml.Scanner
+    stack: Vec<xml.Token>
+    root: str
+    seen: bool = false
+    empty: bool = false
+}
+
+priv fn epub_xml(buf: [u8], root: str) -> EpubXml {
+    let scanner = xml.Scanner.with_options(xml.Options { max_attributes: 256 })
+    scanner.push(buf)
+    scanner.finish()
+    EpubXml { scanner, stack: [], root: root.clone() }
+}
+
+// Keep open ancestors including the current start tag. The scanner treats
+// declarations as inert tokens and never resolves a DTD or external entity.
+priv fn EpubXml.next(mut doc: EpubXml, buf: [u8]) -> Option<xml.Token> fails { Invalid } {
+    if doc.empty {
+        let _ = doc.stack.pop() ?? fail Invalid { message: "Invalid EPUB tag" }
+        doc.empty = false
+    }
+    loop {
+        let step = try { doc.scanner.next()? } catch {
+            _ => { fail Invalid { message: "Malformed EPUB ${doc.root} XML" } }
+        }
+        let .Token { token } = step else {
+            if !doc.seen || !doc.stack.is_empty() { fail Invalid { message: "Incomplete EPUB ${doc.root}" } }
+            return .None
+        }
+        if token.kind == .Pi || token.kind == .Comment { continue }
+        if token.kind == .Declaration && !doc.seen && std.bytes.eq(token.qualified(buf), "DOCTYPE") { continue }
+        if token.kind == .Text || token.kind == .Cdata {
+            if doc.stack.is_empty() {
+                if std.text.from_utf8_lossy(token.content(buf)).trim().is_empty() { continue }
+                fail Invalid { message: "Unexpected EPUB text" }
+            }
+        } else if token.kind == .EndTag {
+            let .Some(open) = (try doc.stack.pop()).ok() else { fail Invalid { message: "Unexpected EPUB end tag" } }
+            if !std.bytes.eq(open.qualified(buf), token.qualified(buf)) { fail Invalid { message: "Mismatched EPUB tags" } }
+        } else {
+            if doc.stack.is_empty() {
+                if doc.seen || !token.named(buf, doc.root) { fail Invalid { message: "Expected EPUB ${doc.root}" } }
+                doc.seen = true
+            }
+            if token.kind == .Declaration || doc.stack.len() >= 256 { fail Invalid { message: "Invalid EPUB nesting" } }
+            doc.stack.push(token)
+            doc.empty = token.kind == .EmptyTag
+        }
+        return .Some(token)
+    }
+}
+
+priv fn epub_attr(tag: xml.Token, buf: [u8], name: str) -> str {
+    let .Some(attr) = tag.attr_qualified(buf, name) else { return "" }
+    attr.value(buf)
+}
+
+priv fn epub_package(buf: [u8]) -> str fails { Invalid } {
+    let doc = epub_xml(buf, "container")
+    let path = ""
+    loop {
+        let .Some(tag) = doc.next(buf)? else { break }
+        if doc.stack.len() != 3 || !doc.stack[1].named(buf, "rootfiles") || !tag.named(buf, "rootfile") { continue }
+        let kind = epub_attr(tag, buf, "media-type")
+        if path.is_empty() && (kind.is_empty() || kind == "application/oebps-package+xml") {
+            path = epub_path("", epub_attr(tag, buf, "full-path"))?
+        }
+    }
+    if path.is_empty() { fail Invalid { message: "Missing EPUB rootfile" } }
+    path
+}
+
+priv fn epub_dc_title(stack: [xml.Token], buf: [u8]) -> bool {
+    let prefix = std.text.from_utf8_lossy(stack[2].prefix(buf))
+    let name = if prefix.is_empty() { "xmlns" } else { "xmlns:$prefix" }
+    let i = stack.len
+    while i > 0 {
+        i -= 1
+        if stack[i].attr_qualified(buf, name) is .Some(attr) {
+            return attr.value(buf) == "http://purl.org/dc/elements/1.1/"
+        }
+    }
+    false
+}
+
+// A scheme must start at byte zero. A colon in a query, fragment or
+// later path segment does not turn a local resource into an external one.
+priv fn epub_external(href: str) -> bool {
+    if href.starts_with("//") { return true }
+    let bytes: [u8] = href
+    if bytes.len == 0 || !std.text.is_ascii_alpha(bytes[0]) { return false }
+    for i in 1..bytes.len {
+        let c = bytes[i]
+        if c == ':' { return true }
+        if !std.text.is_ascii_alpha(c) && !(c >= '0' && c <= '9') && c != '+' && c != '-' && c != '.' {
+            return false
+        }
+    }
+    false
+}
+
+priv fn epub_manifest(buf: [u8], path: str, fallback: str) -> (str, Vec<str>) fails { Invalid } {
+    let doc = epub_xml(buf, "package")
+    let title = std.bytes.Bytes.new()
+    let seen_title = false
+    let in_title = false
+    let files = Vec.new<str>()
+    let seen = Map.new<str,bool>()
+    let spine_ready = Map.new<str,bool>()
+    let spine = Vec.new<str>()
+    loop {
+        let .Some(tag) = doc.next(buf)? else { break }
+        if tag.kind == .EndTag {
+            if doc.stack.len() == 2 { in_title = false }
+            continue
+        }
+        if tag.kind == .Text || tag.kind == .Cdata {
+            if in_title {
+                if tag.kind == .Cdata { title.push_bytes(tag.content(buf)) }
+                else { xml.decode_into(tag.content(buf), mut title) }
+            }
+            continue
+        }
+        if doc.stack.len() != 3 { continue }
+        if !seen_title && doc.stack[1].named(buf, "metadata") && tag.named(buf, "title") && epub_dc_title(doc.stack, buf) {
+            seen_title = true
+            in_title = tag.kind == .StartTag
+        }
+        if doc.stack[1].named(buf, "spine") && tag.named(buf, "itemref") {
+            let id = epub_attr(tag, buf, "idref")
+            if id.trim().is_empty() { fail Invalid { message: "Missing EPUB spine idref" } }
+            spine.push(move id)
+        }
+        if !doc.stack[1].named(buf, "manifest") || !tag.named(buf, "item") { continue }
+        // Validate spine references after scanning the entire manifest.
+        // Only supported local documents contribute to the ordered file list.
+        let id = epub_attr(tag, buf, "id").trim()
+        let href = epub_attr(tag, buf, "href").trim()
+        let external = epub_external(href)
+        let kind = std.text.lower(epub_attr(tag, buf, "media-type").trim())
+        let document = kind == "application/xhtml+xml" || kind == "text/html"
+        if !id.is_empty() {
+            if spine_ready.contains(id) { fail Invalid { message: "Duplicate EPUB manifest ID $id" } }
+            spine_ready.insert(id.clone(), external || document)
+        }
+        if external { continue }
+        if href.is_empty() { fail Invalid { message: "Missing EPUB href for item $id" } }
+        if !document { continue }
+        let name = epub_path(path, href)?
+        if seen.contains(name) { fail Invalid { message: "Duplicate EPUB document $name" } }
+        seen.insert(name.clone(), true)
+        files.push(move name)
+    }
+    for id in spine {
+        let .Some(ready) = spine_ready.lookup(id) else { fail Invalid { message: "Missing EPUB manifest item $id" } }
+        if !ready { fail Invalid { message: "Missing or unsupported EPUB media-type for spine item $id" } }
+    }
+    if files.is_empty() { fail Invalid { message: "Missing EPUB documents" } }
+    let text = std.text.from_utf8_lossy(title.view_of())
+    if text.trim().is_empty() { return (fallback.clone(), move files) }
+    (move text, move files)
+}
+
+priv fn epub_text(buf: [u8]) -> str fails { Invalid } {
+    let doc = epub_xml(buf, "html")
+    let text = std.bytes.Bytes.new()
+    let hidden = 0u64
+    let body = false
+    loop {
+        let .Some(tag) = doc.next(buf)? else { break }
+        let depth = doc.stack.len()
+        if (tag.kind == .StartTag || tag.kind == .EmptyTag) && tag.named(buf, "body") {
+            if depth != 2 { fail Invalid { message: "Nested EPUB body" } }
+            if body { fail Invalid { message: "Duplicate EPUB body" } }
+            body = true
+        }
+        if hidden > 0 {
+            if depth < hidden { hidden = 0 }
+            continue
+        }
+        if tag.kind == .StartTag {
+            let name = std.text.lower(std.text.from_utf8_lossy(tag.local(buf)))
+            if name == "head" || name == "style" || name == "script" || name == "template" {
+                hidden = depth
+            }
+        } else if tag.kind == .Text || tag.kind == .Cdata {
+            if depth < 2 || !doc.stack[1].named(buf, "body") { continue }
+            if text.view_of().len > 0 { text.push_byte('\n') }
+            if tag.kind == .Cdata { text.push_bytes(tag.content(buf)) }
+            else { html.decode_entities_into(tag.content(buf), .Data, mut text) }
+        }
+    }
+    if !body { fail Invalid { message: "Missing EPUB body" } }
+    std.text.from_utf8_lossy(text.view_of())
+}
+
+// Keep scanner offsets and token slices in the same UTF-8 buffer for every
+// XML member, regardless of the byte order used in the archive.
+priv fn epub_source(raw: [u8]) -> str fails { Invalid } {
+    let little = raw.len >= 2 && raw[0] == 255 && raw[1] == 254
+    let big = raw.len >= 2 && raw[0] == 254 && raw[1] == 255
+    try {
+        if little || big {
+            if raw.len % 2 != 0 { fail Invalid { message: "Truncated UTF-16 EPUB XML" } }
+            let units = Vec.new<u16>()
+            let i = 2u64
+            while i < raw.len {
+                let a = raw[i].to_u16()
+                let b = raw[i + 1].to_u16()
+                units.push(if little { a | (b << 8) } else { (a << 8) | b })
+                i += 2
+            }
+            return std.utf16.utf16_to_utf8_strict(units)?
+        }
+        let bom = raw.len >= 3 && raw[0] == 239 && raw[1] == 187 && raw[2] == 191
+        let start = if bom { 3u64 } else { 0u64 }
+        std.text.from_utf8_slice(raw[start..])?
+    } catch {
+        std.Malformed { .. } => fail Invalid { message: "Invalid EPUB XML encoding" }, _ => ?
+    }
+}
+
+priv fn epub_parts(data: [u8], fallback: str) -> (str, Vec<str>) fails { Invalid } {
+    let members = archive_members(data)?
+    let path = epub_package(epub_source(members.member("META-INF/container.xml")?)?)?
+    let (title, files) = epub_manifest(epub_source(members.member(path)?)?, path, fallback)?
+    let texts = Vec.new<str>()
+    for name in files {
+        texts.push(epub_text(epub_source(members.member(name)?)?)?)
+    }
+    (move title, move texts)
+}
+
+test "EPUB reads local navigation and chapters in manifest order or fails as a whole" {
+    let archive = zip.Archive.new()
+    archive.put("META-INF/container.xml", b"<container><rootfiles><rootfile full-path='OPS/pkg/book.opf'/></rootfiles></container>", .Stored)?
+    let opf = "<package xmlns:d='http://purl.org/dc/elements/1.1/'><metadata><title>Other</title><d:title>A &amp; B</d:title><d:title>Second</d:title></metadata>"
+    opf.push("<manifest><item id='nav' href='./nav.xhtml' media-type='application/xhtml+xml' properties='nav'/>")
+    opf.push("<item href='https://example.org/remote' media-type='application/xhtml+xml'/><item href='missing.png' media-type='image/png'/>")
+    opf.push("<item id='end' href='../text/a%20b.xhtml#part' media-type='application/xhtml+xml'/></manifest>")
+    opf.push("<spine><itemref idref='end'/><itemref idref='nav'/></spine></package>")
+    archive.put("OPS/pkg/book.opf", opf, .Deflated)?
+    archive.put("OPS/pkg/nav.xhtml", b"<!DOCTYPE html><html><head><title>Hidden</title></head><body><nav>Contents</nav></body></html>", .Stored)?
+    assert (try epub_parts(archive.to_bytes(), "stem")).err().is_some()
+    archive.put("OPS/text/a b.xhtml", b"<html><body><style>hidden</style><p>Caf&eacute; &#x26; &#65;</p><script src='https://example.org'>ignored</script><!--skip--><p>Final<em>word</em></p></body></html>", .Deflated)?
+    let (title, texts) = epub_parts(archive.to_bytes(), "stem")?
+    assert title == "A & B"
+    assert texts.len() == 2 && texts[0] == "Contents"
+    assert texts[1] == "Café & A\nFinal\nword"
+}
+
+test "EPUB refuses archive escapes after decoding and rejects broken documents" {
+    assert epub_text(epub_source(b"\xef\xbb\xbf<html><body>Cat&#160;cat<script>dog</script></body></html>")?)? == "Cat cat"
+    for href in ["../../outside", "../%2e%2e/outside", "/absolute", "%2Fabsolute", "bad%xx", "bad\\path"] {
+        assert (try epub_path("pkg/book.opf", href)).err().is_some()
+    }
+    for buf in ["", "<html/>", "<html></html>", "<html><head/></html>",
+        "<html><body>cat</body><body>dog</body></html>", "<html><head><title>dog</title></head></html>",
+        "<html><body><div><body>nested</body></div></body></html>", "<html><head><body/></head><body/></html>",
+        "<html><body>open", "<html><body>bad</html>", "<html/><html/>"] {
+        assert (try epub_text(buf)).err().is_some()
+    }
+}
+
+test "EPUB falls back when the first Dublin Core title is empty" {
+    let (title, files) = epub_manifest("<package><metadata xmlns:dc='http://purl.org/dc/elements/1.1/'><dc:title/><dc:title>Later</dc:title></metadata><manifest><item media-type='application/xhtml+xml' href='page.xhtml'/></manifest></package>", "book.opf", "file")?
+    assert title == "file" && files[0] == "page.xhtml"
+}
+
+test "EPUB validates spine IDs even when navigation survives a missing chapter" {
+    let start = "<package><manifest><item id='nav' href='nav.xhtml' media-type='application/xhtml+xml'/><item id='remote' href='https://example.org' media-type='application/xhtml+xml'/></manifest><spine>"
+    let end = "</spine></package>"
+    let missing = "$start<itemref idref='nav'/><itemref idref='chapter_0'/>$end"
+    assert try {
+        let _ = epub_manifest(missing, "book.opf", "stem")?
+        false
+    } catch { Invalid { message } => message.contains("chapter_0") }
+    assert (try epub_manifest("$start<itemref/>$end", "book.opf", "stem")).err().is_some()
+    let (_, files) = epub_manifest("$start<itemref idref='remote'/>$end", "book.opf", "stem")?
+    assert files.len() == 1 && files[0] == "nav.xhtml"
+}
+
+test "EPUB decodes BOM-marked XML and rejects broken UTF-16" {
+    let utf8: [u8; 4] = [239, 187, 191, 65]
+    let le: [u8; 8] = [255, 254, 65, 0, 61, 216, 0, 222]
+    let be: [u8; 8] = [254, 255, 0, 65, 216, 61, 222, 0]
+    assert epub_source(utf8)? == "A"
+    assert epub_source(le)? == "A😀"
+    assert epub_source(be)? == "A😀"
+    assert (try epub_source(le[0..7])).err().is_some()
+    assert (try epub_source(be[0..6])).err().is_some()
+}
+
+test "EPUB requires local chapters even with colons in fragments and queries" {
+    for href in ["ch.xhtml#id:1", "ch.xhtml?time=10:20"] {
+        let archive = zip.Archive.new()
+        archive.put("META-INF/container.xml", b"<container><rootfiles><rootfile full-path='book.opf'/></rootfiles></container>", .Stored)?
+        let opf = "<package><manifest><item id='nav' href='nav.xhtml' media-type='application/xhtml+xml'/>"
+        opf.push("<item id='chapter' href='$href' media-type='application/xhtml+xml'/></manifest>")
+        opf.push("<spine><itemref idref='chapter'/></spine></package>")
+        archive.put("book.opf", opf, .Stored)?
+        archive.put("nav.xhtml", b"<html><body>Navigation</body></html>", .Stored)?
+        assert try {
+            let _ = epub_parts(archive.to_bytes(), "stem")?
+            false
+        } catch { Invalid { message } => message.contains("ch.xhtml") }
+        archive.put("ch.xhtml", b"<html><body>Chapter</body></html>", .Stored)?
+        let (_, texts) = epub_parts(archive.to_bytes(), "stem")?
+        assert texts.len() == 2 && texts[0] == "Navigation" && texts[1] == "Chapter"
+    }
+}
+
+test "EPUB rejects ambiguous or incomplete local spine items before returning navigation" {
+    let start = "<package><manifest><item id='nav' href='nav.xhtml' media-type='application/xhtml+xml'/>"
+    let end = "</manifest><spine><itemref idref='chapter'/></spine></package>"
+    for attrs in ["href='missing.xhtml'", "href='ch.xhtml' media-type=' '", "media-type='application/xhtml+xml'",
+        "href='ch.xhtml' media-type='image/png'", "href='ch.xhtml' media-type='application/xhtml+xml'/><item id='chapter' href='//host/remote'"] {
+        let opf = "$start<item id='chapter' $attrs/>$end"
+        assert try {
+            let _ = epub_manifest(opf, "book.opf", "stem")?
+            false
+        } catch { Invalid { message } => message.contains("chapter") }
+    }
+    for href in ["//host/remote", "https://host/page", "data:text/plain,text", "custom+1.0:other"] {
+        let opf = "$start<item id='chapter' href='$href'/>$end"
+        let (_, files) = epub_manifest(opf, "book.opf", "stem")?
+        assert files.len() == 1 && files[0] == "nav.xhtml"
+    }
+}
