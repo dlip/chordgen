@@ -39,6 +39,83 @@ def run_native(binary, home, *args, answer="", check=True):
     )
 
 
+def test_embedded_config_matches_fresh_defaults(tmp_path):
+    import sys
+
+    tables = (Path(__file__).parents[1] / "blood/src/tables.blood").read_text()
+    raw = tables.split('fn config_defaults_data() -> str { r##"', 1)[1].split('"##', 1)[0]
+    fresh = subprocess.check_output(
+        [sys.executable, "-c", "from chordgen.config import Config; print(Config().model_dump_json())"],
+        env={**os.environ, "HOME": str(tmp_path)},
+        text=True,
+    )
+    assert json.loads(raw) == json.loads(fresh)
+    assert json.loads(raw)["gen"]["file"] == "~/.config/chordgen/chords.csv"
+
+
+@pytest.mark.parametrize("args", [[], ["-h"], ["--help"], ["gen", "-h"], ["--help", "gen"]])
+def test_native_help_without_home(standalone, tmp_path, args):
+    result = subprocess.run(
+        [standalone, *args], cwd=tmp_path, env={"PATH": ""}, capture_output=True, text=True, check=True
+    )
+    assert "gen" in result.stdout and "Generate chords" in result.stdout
+    assert "--config" in result.stdout and "config.yaml" in result.stdout
+    if "gen" in args:
+        for part in ["--dry-run", "--preserve-learned", "--yes", "-y", "chords.csv", "progress.json"]:
+            assert part in result.stdout
+    assert not result.stderr and not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["schema"], ["gen", "gen"], ["gen", "--force"], ["gen", "--config"],
+        ["gen", "-c", "--dry-run"], ["gen", "-c", ""], ["gen", "--", "--help"], ["gen", "--", "-y"],
+        ["--limit", "gen"], ["-y"], ["gen", "word"],
+    ],
+)
+def test_native_arguments_fail_before_home(standalone, tmp_path, args):
+    result = subprocess.run(
+        [standalone, *args], cwd=tmp_path, env={"PATH": ""}, capture_output=True, text=True
+    )
+    assert result.returncode == 1 and result.stderr and "HOME" not in result.stderr
+    assert not result.stdout and not list(tmp_path.iterdir())
+
+
+def test_native_empty_document(standalone, tmp_path):
+    config = tmp_path / "-profile.yaml"
+    config.write_text("---\n")
+    folder = tmp_path / ".config/chordgen"
+    folder.mkdir(parents=True)
+    dictionary = folder / "chords.csv"
+    dictionary.write_text("word,chord\nhello,\n")
+    run_native(standalone, tmp_path, "gen", "-c", "./-profile.yaml", "--dry-run")
+    assert dictionary.read_text() == "word,chord\nhello,\n"
+    assert config.read_text() == "---\n"
+
+
+def test_native_paths_and_order(standalone, tmp_path):
+    dictionary, progress = prepare_write(tmp_path)
+    work = tmp_path / "work"
+    profile = work / "profiles/a.yaml"
+    profile.parent.mkdir(parents=True)
+    profile.write_text("# personal\ngen: {file: words.csv}\nlearn: []\noutput: false\n")
+    dictionary = dictionary.rename(work / "words.csv")
+    before = dictionary.read_bytes(), progress.read_bytes(), profile.read_bytes()
+
+    def invoke(*args):
+        subprocess.run(
+            [standalone, *args], cwd=work, env={"HOME": str(tmp_path), "PATH": ""}, check=True
+        )
+
+    invoke("-c", "profiles/a.yaml", "-y", "gen", "--preserve-learned", "--dry-run")
+    assert (dictionary.read_bytes(), progress.read_bytes(), profile.read_bytes()) == before
+    invoke("gen", "--config", "~/work/profiles/a.yaml", "--yes", "--")
+    assert "hello,h,false" in dictionary.read_text()
+    assert json.loads(progress.read_text())["words"] == {}
+    assert profile.read_bytes() == before[2]
+
+
 def assert_generation_parity(standalone, tmp_path, monkeypatch, options):
     monkeypatch.setattr(gen, "ProcessPoolExecutor", ThreadPoolExecutor)
     path = options.file

@@ -49,6 +49,21 @@ as the Python CLI, uses `~/.config/chordgen/progress.json` for learned
 mappings, and supports `--dry-run`, `--preserve-learned`, and `--yes`.
 Run `chordgen setup` from the Python package if you need initial files.
 
+Run `chordgen-blood --help` to list commands or `chordgen-blood gen --help`
+to see options and file destinations. Help works without a home directory
+or config. You can put `-c PATH` or `--config PATH` on either side of
+`gen`. Generation flags can also come first, as in
+`chordgen-blood -y gen --preserve-learned`. After `--`, all remaining
+arguments count as positional, and `gen` accepts none. Prefix filenames
+that start with a dash with `./`, as in `-c ./-profile.yaml`.
+
+Relative paths start at the directory where you run the command. For
+example, with `-c profiles/a.yaml` and `gen.file: words.csv`, the CLI reads
+`words.csv` in the current directory. Progress stays under your home
+directory. An empty config selects the defaults. A supplied list or key
+translation map replaces the default, even when empty. Generation leaves
+comments and settings in your YAML file untouched.
+
 The Blood CLI follows symlinks and preserves Unix file permissions. When
 progress changes, it prepares both files before replacing either one. If
 replacing progress fails, it restores the original CSV. A crash between
