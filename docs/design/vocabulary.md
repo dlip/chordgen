@@ -60,10 +60,10 @@ Skip a word with a notice if its trimmed lowercase spelling already occurs as a 
 Include earlier additions in the same batch in all word and chord checks.
 
 Suggest the demonstrative, modal or number category from the spelling tables first.
-Otherwise use the first token of PatternLite's `pattern.en.parse(word, lemmata=False)`.
+Otherwise Python uses the first token of PatternLite's `pattern.en.parse(word, lemmata=False)`.
 Map tag prefixes `VB`, `NN`, `JJ` and `RB` to verb, noun, adjective and adverb respectively.
 Other tags, empty results and parser exceptions yield blank, with exceptions logged.
-Despite the add guide, the automatic table omits pronouns and contractions and the parser mapping cannot suggest either category.
+The automatic table omits pronouns and contractions and the Python parser mapping cannot suggest either category.
 Use menu numbers 1 through 10 for none, verb, noun, adjective, adverb, pronoun, demonstrative, modal, number and contraction in that order.
 Enter accepts the marked suggestion and invalid category input warns and keeps it.
 
@@ -81,12 +81,44 @@ End of input at the line-based chord prompt skips the word.
 Generate slots from the chosen category, clearing each new slot whose trimmed lowercase value already occurs in the dictionary.
 Append the row with blank frequency and `pinned=true`, then report the mapping, its three slots and eventually the batch count.
 For example, choosing `ba` for noun `banana` gives `banana,ba,true,noun,,bananas,,` unless `bananas` already exists, in which case slot 1 stays empty.
-Each acceptance rewrites the loaded rows plus the new row to a sibling `.tmp` file and calls `os.replace` over the dictionary.
+In Python each acceptance rewrites the loaded rows plus the new row to a sibling `.tmp` file and calls `os.replace` over the dictionary.
 Opening the fixed path (normally `chords.csv.tmp`) truncates any existing file there and follows a temporary-path symlink to its target.
 An interruption leaves earlier completed replacements in place.
 **Observed data loss.** The rewrite normalizes pins and retains only the eight canonical fields, dropping extra columns including notes and debug data.
 Back up custom columns before using `add`.
 The replacement can replace a symlink itself and does not coordinate with concurrent editors.
+
+### Standalone additions
+
+`chordgen-blood add banana` and `chordgen-blood add -f words.txt` use the input order, duplicate checks, numbered override menu and ten candidate choices above.
+Resolve and read any words file before the first acceptance.
+The native prompt uses live validation on an interactive terminal and reads complete lines from redirected input.
+An interrupted batch retains every earlier accepted addition and leaves the pending word uncommitted.
+
+Suggest demonstratives, modals and numbers first using the shared spelling tables.
+For open classes use embedded English lexical data and native rules for verb, noun, adjective and adverb suggestions.
+Use the first supported tag for the exact spelling in the embedded lexicon, then try its lowercase spelling, then unambiguous native rules.
+Offer the empty category if the word is unknown or competing rules leave the answer uncertain.
+For example, `banana` suggests noun, `can` suggests modal and an unknown token without a rule defaults to none.
+Enter accepts the suggestion and a numbered category overrides it, including pronoun and contraction.
+The selected category alone determines generated slots.
+Suggestions may differ from Python on ambiguous and unfamiliar words.
+The executable needs no Python tagger, downloadable model or remote lookup.
+
+Use the native generator's scoring, layout, replacement and inflection data with the stored dictionary.
+For a custom chord, enforce the initial letter and length rules above, apply configured key replacements once, validate the mapped keys against the keyboard and show the mapped chord before accepting.
+For example, with `q` mapped to `k`, typing `qa` for `quartz` proposes `ka` and fails if `ak` is taken.
+Suggested chords already contain their mapped keys and receive no further replacement.
+Check uniqueness on the physical keys being stored, including keys reserved earlier in the batch.
+Reject an invalid or occupied chord with an explanation and keep the prompt active.
+Honor deliberate slot gaps on existing rows and suppress new slots that collide with known forms.
+
+A successful addition appends a pinned row with blank frequency and preserves existing row order, extra named columns, debug values and manual edits.
+Fill extra columns on the appended row with empty cells and make legacy pin values explicit.
+Publish each accepted CSV via a unique sibling file at the resolved destination, preserving symlinks and permissions.
+No shared fixed `.tmp` file is truncated.
+A failed replacement reports the word and path, stops the batch and preserves the last successful dictionary.
+Adding a word neither regenerates other rows nor writes practice history.
 
 ## Slot order and hand edits
 
@@ -191,7 +223,7 @@ Thus the library's `properer` becomes `more proper`.
 
 ## Observed limitations
 
-Custom chords check collisions and save the typed letters before key replacement, while suggested chords use the mapped letters for both.
+Python custom chords check collisions and save the typed letters before key replacement, while suggested chords use the mapped letters for both.
 For example, mapping `q` to `k` lets a typed `qa` for `quartz` pass a collision check against `ka` even though both score as `ka` on a layout accepting those keys.
 Generation reads hand-edited category strings without checking them against the add menu.
 In Python a category such as `overwrite` can resolve to a settings attribute without an `enabled` field and fail even before pinned slots are restored.
