@@ -44,6 +44,10 @@ priv fn read_csv(input: [u8]) -> Dictionary fails { Invalid, csv.Error, std.Malf
 }
 
 priv fn parse_dictionary(input: [u8], diagnostic: bool) -> Dictionary fails { Invalid, csv.Error, std.Malformed } {
+    parse_rows(input, diagnostic, false)?
+}
+
+priv fn parse_rows(input: [u8], diagnostic: bool, exporting: bool) -> Dictionary fails { Invalid, csv.Error, std.Malformed } {
     let opts = csv.Options { strict_quotes: true }
     let cursor = csv.Cursor.new(csv.bom_len(input), 1)
     let rec = csv.OwnedRecord.new()
@@ -55,7 +59,7 @@ priv fn parse_dictionary(input: [u8], diagnostic: bool) -> Dictionary fails { In
         if !cursor.next_record(input, opts, mut rec)?.is_some() { break }
         // A physical blank data line is ignorable. A quoted empty cell is a record.
         if rec.is_empty() || (rec.len() == 1 && rec.field(0).len() == 0) {
-            if !diagnostic || (!header.is_empty() && input[start] != '"') { continue }
+            if (!diagnostic && !exporting) || (!header.is_empty() && input[start] != '"') { continue }
         }
         if header.is_empty() {
             for i in 0..rec.len() {
@@ -74,12 +78,15 @@ priv fn parse_dictionary(input: [u8], diagnostic: bool) -> Dictionary fails { In
                 data.legacy = !header.contains("pinned")
             }
             if !header.contains("word") { fail Invalid { message: "Missing word column" } }
+            if exporting && !header.contains("chord") { fail Invalid { message: "Missing chord column" } }
             continue
         }
         if diagnostic && rec.len() != header.len() { fail Invalid { message: "[csv.row] CSV cells do not match headers" } }
         if rec.len() > header.len() { fail Invalid { message: "Too many CSV fields" } }
         let cells = Map.new<str,str>()
         for i in 0..rec.len() { cells.insert(header[i].clone(), std.text.from_utf8_slice(rec.field(i))?) }
+        if exporting && !cells.contains("chord") { fail Invalid { message: "Missing chord field" } }
+        if exporting && !cells.contains("word") { fail Invalid { message: "Missing word field" } }
         let word = cells.lookup("word") ?? ""
         if diagnostic {
             if word.is_empty() { fail Invalid { message: "Empty dictionary word" } }
@@ -103,7 +110,7 @@ priv fn parse_dictionary(input: [u8], diagnostic: bool) -> Dictionary fails { In
             debug: cells.lookup("debug") ?? ""
         })
     }
-    if header.is_empty() || (!diagnostic && data.entries.is_empty()) { fail Invalid { message: "No rows found in chords file" } }
+    if header.is_empty() || (!diagnostic && !exporting && data.entries.is_empty()) { fail Invalid { message: "No rows found in chords file" } }
     data
 }
 

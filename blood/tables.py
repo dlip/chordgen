@@ -34,6 +34,26 @@ def sigma_context():
 
 config = Config()
 options = config.gen
+# Exporters must use the same Unicode version as the Python reference,
+# including titlecase, multi-character expansions and uncased capitals.
+export_case = {
+    c: [c.upper(), c.title(), c.lower(), "S-" if c.isupper() else ""]
+    for c in map(chr, range(0x110000))
+    if c != c.upper() or c != c.lower() or c != c.title() or c.isupper()
+}
+
+
+def intervals(predicate):
+    """Sorted half-open ranges keep Unicode sets compact and searchable."""
+    edges = []
+    inside = False
+    for point in range(0x110000):
+        if predicate(chr(point)) != inside:
+            edges.append(point)
+            inside = not inside
+    return edges
+
+
 data = {
     "verb_overrides": alt._IRREGULAR_VERBS,
     "non_pluralizable": sorted(alt._NON_PLURALIZABLE),
@@ -57,6 +77,9 @@ data = {
     "directions": directional.DIRECTION_MAPPING,
     "defaults": options.model_dump(mode="json", exclude={"file"}),
     "config_defaults": config.model_dump(mode="json"),
+    "export_case": export_case,
+    "export_alnum": intervals(str.isalnum),
+
 }
 output = Path(__file__).parent / "src" / "tables.blood"
 with output.open("w") as f:

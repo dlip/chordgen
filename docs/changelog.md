@@ -65,6 +65,8 @@
   explicit empty lists and key maps.
 - Add `chordgen-blood difficult` to rank lapses and recall times from saved
   practice history without changing the dictionary or progress.
+- Export QMK, ZMK, CharaChorder, Kanata and training files directly with
+  [`chordgen-blood output`](commands/output.md) from the saved dictionary.
 
 ## v2.3.0
 

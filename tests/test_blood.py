@@ -650,3 +650,286 @@ def test_history_sigma_context_preserves_learned_alt(protected_gen, separator):
     code, _, err = run("--yes")
     assert code == error and "Cannot preserve learned mapping" in err
     assert (csv.read_bytes(), progress.read_bytes()) == before
+
+
+def output_fixture(home, output, rows, keyboard=None):
+    folder = home / ".config/chordgen"
+    folder.mkdir(parents=True, exist_ok=True)
+    config = home / "profile.yaml"
+    config.write_text(yaml.safe_dump({
+        "gen": {"file": "words.csv", "keyboard": keyboard or {}},
+        "output": output,
+    }))
+    dictionary = home / "words.csv"
+    dictionary.write_text("word,chord,category,frequency,alt1,alt2,alt3\n" + rows)
+    return folder
+
+
+@pytest.mark.parametrize("count", [0, 9, 10, 11])
+@pytest.mark.parametrize("custom", [False, True])
+def test_native_exports_match_python(standalone, tmp_path, count, custom):
+    from chordgen.chord import load_file
+    from chordgen.config import Config
+
+    rows = [
+        "cAt,ct,noun,1,cats,,catlike",
+        "'s,s,contraction,,,,",
+        "o'clock,o,,2,,,",
+        "ßeta,e,,,ÉCLAIR,who?,",
+        "x←y,xy,,,,,",
+        "Hi@Me,h,,,,,",
+        'apple,a,,,"a\r\nb","b\rc",',
+        "cat?,c,,,,,",
+        "test,t,,,ᾀ,ƛ,ᾈ",
+        "I,i,,,ΟΣ,ΟΣΑ,𝐀",
+        "longer,l,,,,,",
+    ]
+    output = {}
+    if custom:
+        output = {
+            "qmk": {"key_codes": {"C": "KC_CUSTOM"}, "shifted_chord_keys": []},
+            "zmk": {"limit": -1, "chord_timeout": 55, "key_positions": [" ; . , $ ; "]},
+            "kanata": {"limit": 1, "chord_keys": [], "key_mapping": {"c": "x", "t": "y"}},
+        }
+    csv = "skip,,,2,,,\n" + "".join(row + "\n" for row in rows[:count])
+    folder = output_fixture(tmp_path, output, csv)
+    (folder / "progress.json").write_text("unreadable progress")
+    inputs = [tmp_path / "profile.yaml", tmp_path / "words.csv", folder / "progress.json"]
+    before = [path.read_bytes() for path in inputs]
+    result = run_native(standalone, tmp_path, "output", "-c", "profile.yaml")
+    assert not result.stderr
+    assert [path.read_bytes() for path in inputs] == before
+    config = Config(output=output)
+    entries = load_file(inputs[1])
+    for name in config.output.formats:
+        exporter = config.exporter(name)
+        fields = ["macros_file", "chords_file"] if name == "zmk" else ["file"]
+        files = {field: tmp_path / getattr(exporter, field).name for field in fields}
+        exporter.model_copy(update=files).output(entries)
+        for file in files.values():
+            assert (folder / file.name).read_bytes() == file.read_bytes(), file.name
+
+
+@pytest.mark.parametrize("formats", [[], ["training"]])
+def test_native_output_duplicate_before_any_write(standalone, tmp_path, formats):
+    folder = output_fixture(tmp_path, {"formats": formats}, "cat,ct,,,,,\nact,tc,,,,,\n")
+    result = run_native(standalone, tmp_path, "-c", "profile.yaml", "output", check=False)
+    assert result.returncode == 1 and "Duplicate" in result.stderr
+    assert not list(folder.iterdir())
+
+
+@pytest.mark.parametrize("layout, mapping, key", [
+    ("qwerty", {"c": "x"}, "t"),
+    ("custom", {}, "c"),
+])
+def test_native_output_stops_at_missing_key(standalone, tmp_path, layout, mapping, key):
+    folder = output_fixture(
+        tmp_path,
+        {"formats": ["qmk", "kanata", "training"], "kanata": {"key_mapping": mapping}},
+        "cat,ct,noun,,cats,,\n",
+        {"standard": {"layout": layout, "custom_layout_name": "qwerty"}},
+    )
+    dest = folder / "kanata_chords.kbd"
+    dest.write_text("prior")
+    result = run_native(standalone, tmp_path, "-c", "profile.yaml", "output", check=False)
+    assert result.returncode == 1 and "output.kanata.key_mapping" in result.stderr
+    assert repr(key) in result.stderr and dest.read_text() == "prior"
+    assert (folder / "qmk_chords.def").read_text().count("SUBS(") == 4
+    assert not (folder / "training.txt").exists()
+
+
+def test_native_output_zmk_second_file_failure(standalone, tmp_path):
+    folder = output_fixture(tmp_path, {
+        "formats": ["zmk", "training"], "zmk": {"chords_file": "missing/file.dtsi"},
+    }, "cat,ct,,,,,\n")
+    result = run_native(standalone, tmp_path, "output", "-c", "profile.yaml", check=False)
+    assert result.returncode == 1 and "zmk" in result.stderr and "missing/file.dtsi" in result.stderr
+    assert "MACRO(c_ct," in (folder / "zmk_macros.dtsi").read_text()
+    assert not (folder / "training.txt").exists()
+
+
+def test_native_output_protects_inputs(standalone, tmp_path):
+    folder = output_fixture(tmp_path, {"formats": ["training"]}, "cat,ct,,,,,\n")
+    (folder / "training.txt").symlink_to(tmp_path / "words.csv")
+    result = run_native(standalone, tmp_path, "output", "-c", "profile.yaml", check=False)
+    assert result.returncode == 1 and "training" in result.stderr
+    assert "cat,ct" in (tmp_path / "words.csv").read_text()
+
+
+def test_native_output_empty_selection_and_help(standalone, tmp_path):
+    help_text = subprocess.check_output(
+        [standalone, "output", "--help"], env={"PATH": ""}, cwd=tmp_path, text=True,
+    )
+    assert "output.formats" in help_text and "training.txt" in help_text
+    folder = output_fixture(tmp_path, {"formats": []}, "")
+    run_native(standalone, tmp_path, "output", "-c", "profile.yaml")
+    assert not list(folder.iterdir())
+    output_fixture(tmp_path, {"formats": ["training"]}, "")
+    run_native(standalone, tmp_path, "output", "-c", "profile.yaml")
+    assert (folder / "training.txt").read_bytes() == b""
+
+
+@pytest.mark.parametrize("name", ["zmk", "qmk"])
+def test_native_unmapped_key(standalone, tmp_path, name):
+    folder = output_fixture(tmp_path, {"formats": [name]}, "cat,c?,,,,,\n")
+    result = run_native(standalone, tmp_path, "-c", "profile.yaml", "output", check=False)
+    assert result.returncode == 1 and name in result.stderr.lower() and "?" in result.stderr
+    assert not list(folder.iterdir())
+
+
+@pytest.mark.parametrize("kind", ["fifo", "readonly", "writable"])
+def test_native_output_symlink_destination(standalone, tmp_path, kind):
+    folder = output_fixture(tmp_path, {"formats": ["training", "qmk"]}, "cat,ct,,,,,\n")
+    dest = tmp_path / "target"
+    if kind == "fifo":
+        os.mkfifo(dest)
+    else:
+        dest.write_text("prior")
+        dest.chmod(0o444 if kind == "readonly" else 0o640)
+    link = folder / "training.txt"
+    link.symlink_to(dest)
+    result = run_native(standalone, tmp_path, "-c", "profile.yaml", "output", check=False)
+    assert link.is_symlink()
+    if kind == "writable":
+        assert result.returncode == 0 and dest.read_bytes() == b""
+        assert dest.stat().st_mode & 0o777 == 0o640
+        return
+    assert result.returncode == 1 and "training" in result.stderr and str(link) in result.stderr
+    assert dest.is_fifo() if kind == "fifo" else dest.read_text() == "prior"
+    assert not (folder / "qmk_chords.def").exists()
+
+
+@pytest.mark.parametrize("csv", ["word,wrong\ncat,ct\n", "word,chord\ncat\n", 'word,chord\n""\n'])
+def test_native_output_requires_chord_field(standalone, tmp_path, csv):
+    folder = output_fixture(tmp_path, {}, "")
+    (tmp_path / "words.csv").write_text(csv)
+    prior = folder / "qmk_chords.def"
+    prior.write_text("prior")
+    result = run_native(standalone, tmp_path, "-c", "profile.yaml", "output", check=False)
+    assert result.returncode == 1 and "chord" in result.stderr
+    assert prior.read_text() == "prior" and list(folder.iterdir()) == [prior]
+
+
+@pytest.mark.parametrize("value", [
+    "null", "false", "123", "off", "yes", "on", "No", "0x10", "0b101", "1_000", "2025-01-01",
+])
+def test_native_output_requires_string_destination(standalone, tmp_path, value):
+    output_fixture(tmp_path, {}, "cat,ct,,,,,\n")
+    dest = tmp_path / value
+    dest.write_text("prior")
+    profile = tmp_path / "profile.yaml"
+    template = "gen: {file: words.csv}\noutput:\n  formats: [training, qmk]\n  training:\n    file: "
+    profile.write_text(template + value)
+    result = run_native(standalone, tmp_path, "-c", "profile.yaml", "output", check=False)
+    assert result.returncode == 1 and "output.training.file" in result.stderr
+    assert dest.read_text() == "prior"
+    assert not (tmp_path / ".config/chordgen/qmk_chords.def").exists()
+    profile.write_text(template + json.dumps(value))
+    run_native(standalone, tmp_path, "-c", "profile.yaml", "output")
+    assert dest.read_bytes() == b""
+
+
+def test_native_qmk_combining_mark_requires_alias(standalone, tmp_path):
+    rows = "cat,ा,,,,,\n"
+    folder = output_fixture(tmp_path, {"formats": ["qmk"]}, rows)
+    prior = folder / "qmk_chords.def"
+    prior.write_text("prior")
+    result = run_native(standalone, tmp_path, "-c", "profile.yaml", "output", check=False)
+    assert result.returncode == 1 and "ा" in result.stderr and prior.read_text() == "prior"
+    output_fixture(tmp_path, {"formats": ["qmk"], "qmk": {"key_codes": {"ा": "VOWEL"}}}, rows)
+    run_native(standalone, tmp_path, "-c", "profile.yaml", "output")
+    assert "VOWEL" in prior.read_text()
+
+
+@pytest.mark.parametrize("name, option", [
+    ("kanata", "chord_keys: [false]"),
+    ("kanata", "key_mapping: {c: null, t: false}"),
+    ("kanata", "key_mapping: {false: c}"),
+    ("qmk", "key_codes: {C: null}"),
+    ("zmk", "key_positions: [false]"),
+])
+def test_native_output_rejects_non_string_keys(standalone, tmp_path, name, option):
+    folder = output_fixture(tmp_path, {}, "cat,ct,,,,,\n")
+    config = tmp_path / "profile.yaml"
+    config.write_text(f"gen: {{file: words.csv}}\noutput:\n  formats: [{name}]\n  {name}:\n    {option}\n")
+    result = run_native(standalone, tmp_path, "-c", "profile.yaml", "output", check=False)
+    assert result.returncode == 1 and name in result.stderr
+    assert not list(folder.iterdir())
+
+
+def test_native_output_string_keys_and_plain_path(standalone, tmp_path):
+    output_fixture(tmp_path, {}, "cat,ct,,,,,\n")
+    (tmp_path / "profile.yaml").write_text(
+        'gen: {file: words.csv}\noutput:\n  formats: [kanata]\n  kanata:\n'
+        '    file: 1e3\n    chord_keys: ["false"]\n    key_mapping: {c: "null", t: "off"}\n'
+    )
+    run_native(standalone, tmp_path, "-c", "profile.yaml", "output")
+    assert "(false null off)" in (tmp_path / "1e3").read_text()
+
+
+@pytest.mark.parametrize("value", [
+    "010", '"010"', "0x1", "0b10", "1_000", "1:03", "2.0", "1.0e+2", "1:00.0",
+    "!!float 010", "!!float 1e2",
+])
+def test_native_output_yaml_numbers(standalone, tmp_path, value):
+    folder = output_fixture(tmp_path, {}, "".join(f"{k},{k},,,,,\n" for k in "abcdefghij"))
+    (tmp_path / "profile.yaml").write_text(
+        "gen: {file: words.csv}\noutput:\n  formats: [kanata, zmk]\n"
+        f"  kanata: &opts {{limit: {value}, chord_timeout: {value}}}\n  zmk: *opts\n"
+    )
+    run_native(standalone, tmp_path, "-c", "profile.yaml", "output")
+    expected = int(yaml.safe_load(value))
+    bindings = 2 * min(10, expected)
+    kanata = (folder / "kanata_chords.kbd").read_text()
+    zmk = (folder / "zmk_chords.dtsi").read_text()
+    assert kanata.count(f") {expected} first-release") == bindings
+    assert zmk.count("\nCHORD(") == bindings + 3
+    assert f"timeout-ms = <{expected}>" in zmk
+
+
+def test_native_output_merge_precedence(standalone, tmp_path):
+    folder = output_fixture(tmp_path, {}, "cat,ct,,,,,\n")
+    prior = folder / "training.txt"
+    prior.write_text("prior")
+    profile = tmp_path / "profile.yaml"
+    base = "gen: {file: words.csv}\nnone: &none {formats: []}\n"
+    profile.write_text(base + "output: {<<: [*none, {formats: [training]}]}\n")
+    run_native(standalone, tmp_path, "-c", "profile.yaml", "output")
+    assert prior.read_text() == "prior" and list(folder.iterdir()) == [prior]
+    profile.write_text(base + "dest: &dest result.txt\noutput:\n  <<: *none\n"
+                       "  formats: [training]\n  training: {<<: {file: *dest}}\n")
+    run_native(standalone, tmp_path, "-c", "profile.yaml", "output")
+    assert prior.read_text() == "prior" and (tmp_path / "result.txt").read_bytes() == b""
+
+
+def test_native_output_requires_word_cell(standalone, tmp_path):
+    folder = output_fixture(tmp_path, {}, "")
+    (tmp_path / "words.csv").write_text("chord,word\nct\n")
+    result = run_native(standalone, tmp_path, "-c", "profile.yaml", "output", check=False)
+    assert result.returncode == 1 and "word" in result.stderr
+    assert not list(folder.iterdir())
+
+
+@pytest.mark.parametrize("key", ['!!merge "<<"', '!<tag:yaml.org,2002:merge> "<<"', '<<'])
+def test_native_output_merge_tag_preserves_disabled_files(standalone, tmp_path, key):
+    folder = output_fixture(tmp_path, {}, "cat,ct,,,,,\n")
+    files = [folder / "qmk_chords.def", folder / "training.txt"]
+    for file in files:
+        file.write_text("prior")
+    (tmp_path / "profile.yaml").write_text(
+        "gen: {file: words.csv}\noutput: {" + key + ": {formats: []}}\n"
+    )
+    run_native(standalone, tmp_path, "-c", "profile.yaml", "output")
+    assert sorted(folder.iterdir()) == files
+    assert all(file.read_text() == "prior" for file in files)
+
+
+@pytest.mark.parametrize("key", ['"<<"', "!!str <<"])
+def test_native_output_literal_merge_key(standalone, tmp_path, key):
+    folder = output_fixture(tmp_path, {}, "cat,ct,,,,,\n")
+    (tmp_path / "profile.yaml").write_text(
+        "gen: {file: words.csv}\noutput:\n  formats: [kanata]\n  kanata:\n"
+        "    key_mapping: {" + key + ": literal, c: x, t: y}\n"
+    )
+    run_native(standalone, tmp_path, "-c", "profile.yaml", "output")
+    assert "(prtsc x y)" in (folder / "kanata_chords.kbd").read_text()

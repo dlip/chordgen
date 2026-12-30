@@ -1,7 +1,7 @@
 namespace chordgen
 
 @derive(Copy)
-priv enum Handler { Gen, Difficult }
+priv enum Handler { Gen, Difficult, Output }
 
 priv struct Command {
     name: str
@@ -38,6 +38,12 @@ priv fn commands() -> Vec<Command> {
             destinations: "Read gen.file and ~/.config/chordgen/progress.json. Write the report to stdout.",
             options: [Flag { name: "--limit", description: "N  Maximum forms per ranking (default: 10)" }],
             handler: .Difficult
+        },
+        Command {
+            name: "output", purpose: "Export firmware and training files from gen.file",
+            usage: "output",
+            destinations: "Defaults under ~/.config/chordgen/ in output.formats order:\nqmk_chords.def, zmk_macros.dtsi, zmk_chords.dtsi, charachorder_chords.json, kanata_chords.kbd, training.txt",
+            options: [], handler: .Output
         }
     ]
 }
@@ -167,6 +173,7 @@ priv fn run_cli() needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock 
     let .Some(index) = args.command else { fail Invalid { message: "Expected a command" } }
     match registry[index].handler {
         .Gen => generate_command(args, home)?,
+        .Output => output_command(args.config, home)?,
         .Difficult => difficult_command(args, home)?,
     }
 }
