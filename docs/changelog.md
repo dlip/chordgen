@@ -67,6 +67,8 @@
   practice history without changing the dictionary or progress.
 - Export QMK, ZMK, CharaChorder, Kanata and training files directly with
   [`chordgen-blood output`](commands/output.md) from the saved dictionary.
+- Add [standalone setup](commands/setup.md) for SUBTLEX-US and SUBTLEX-UK,
+  including offline use of the same cached archives as Python.
 
 ## v2.3.0
 

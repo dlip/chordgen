@@ -1,7 +1,7 @@
 namespace chordgen
 
 @derive(Copy)
-priv enum Handler { Gen, Difficult, Output }
+priv enum Handler { Gen, Difficult, Output, Setup }
 
 priv struct Command {
     name: str
@@ -21,6 +21,18 @@ priv struct Flag {
 
 priv fn commands() -> Vec<Command> {
     [
+        Command {
+            name: "setup", purpose: "Create a dictionary from SUBTLEX",
+            usage: "setup [--source NAME] [--size N] [--min-frequency F] [--force]",
+            destinations: "Dictionary: gen.file (default: ~/.config/chordgen/chords.csv)\nCache: ~/.config/chordgen/cache/",
+            options: [
+                Flag { name: "--source", description: "subtlex-us (default) or subtlex-uk" },
+                Flag { name: "--size", description: "Number of words (default: 2000)" },
+                Flag { name: "--min-frequency", description: "Minimum frequency (default: 3.0)" },
+                Flag { name: "--force", description: "Replace existing dictionary (default: keep)" }
+            ],
+            handler: .Setup
+        },
         Command {
             name: "gen", purpose: "Generate chords and English alt forms",
             usage: "gen [--dry-run] [--preserve-learned] [--yes|-y]",
@@ -53,6 +65,9 @@ priv struct Args {
     config: str = "~/.config/chordgen/config.yaml"
     help: bool = false
     flags: Set<str>
+    source: str = "subtlex-us"
+    size: i64 = 2000
+    minimum: f64 = 3.0
     limit: u64 = 10
     positional: Vec<str> = []
 }
@@ -101,6 +116,26 @@ priv fn arguments(args: [str], registry: [Command]) -> Args fails { Invalid } {
             if i == args.len() { fail Invalid { message: "Missing --limit value" } }
             parsed.limit = std.num.parse_u64(args[i]) ?? 0
             if parsed.limit == 0 { fail Invalid { message: "--limit must be a positive integer" } }
+            pending.push(arg.clone())
+        } else if arg == "--source" || arg == "--size" || arg == "--min-frequency" {
+            i += 1
+            if i == args.len() || args[i].is_empty() { fail Invalid { message: "Missing value for $arg" } }
+            let value = args[i]
+            if arg == "--size" {
+                parsed.size = try { std.num.parse_i64(value)? } catch {
+                    _ => { fail Invalid { message: "Invalid size $value" } }
+                }
+            } else if arg == "--min-frequency" {
+                parsed.minimum = try { std.num.parse_f64(value)? } catch {
+                    _ => { fail Invalid { message: "Invalid minimum frequency $value" } }
+                }
+                if !std.f64.is_finite(parsed.minimum) {
+                    fail Invalid { message: "Expected finite minimum frequency" }
+                }
+            } else {
+                if value.starts_with("-") { fail Invalid { message: "Missing value for $arg" } }
+                parsed.source = value.clone()
+            }
             pending.push(arg.clone())
         } else if arg.starts_with("-") {
             pending.push(arg.clone())
@@ -160,7 +195,7 @@ priv fn diff(old: [Entry], new: [Entry]) -> str {
     log
 }
 
-priv fn run_cli() needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock }
+priv fn run_cli() needs { std.sys.Dns, std.sys.Poll, std.sys.TlsRoots, std.sys.Net, std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock }
     fails { Invalid, std.sys.IoError, std.Malformed, csv.Error, yaml.Error, std.json.Bad } {
     let registry = commands()
     let args = arguments(std.os.args(), registry)?
@@ -172,6 +207,7 @@ priv fn run_cli() needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock 
     if home.is_empty() { fail Invalid { message: "HOME is not set" } }
     let .Some(index) = args.command else { fail Invalid { message: "Expected a command" } }
     match registry[index].handler {
+        .Setup => setup_command(args, home)?,
         .Gen => generate_command(args, home)?,
         .Output => output_command(args.config, home)?,
         .Difficult => difficult_command(args, home)?,
