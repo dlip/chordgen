@@ -63,6 +63,8 @@
 - Add standalone command help with file destinations and validate arguments
   before opening files. Embed portable configuration defaults and preserve
   explicit empty lists and key maps.
+- Add `chordgen-blood difficult` to rank lapses and recall times from saved
+  practice history without changing the dictionary or progress.
 
 ## v2.3.0
 

@@ -44,7 +44,7 @@ The first build fetches the CSV, YAML, and regex packages pinned in
 ./blood/chordgen-blood -c ~/.config/chordgen/config.yaml gen --preserve-learned
 ```
 
-The executable implements `gen` only. It reads the same config and CSV
+The executable also supports [`difficult`](difficult.md). Generation reads the same config and CSV
 as the Python CLI, uses `~/.config/chordgen/progress.json` for learned
 mappings, and supports `--dry-run`, `--preserve-learned`, and `--yes`.
 Run `chordgen setup` from the Python package if you need initial files.

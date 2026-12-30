@@ -8,6 +8,30 @@ from chordgen import alt_generator as alt
 from chordgen.config import Config
 from chordgen.keyboards import directional, standard
 
+
+def sigma_context():
+    """Encode ranges of the three contexts Python uses for final sigma.
+
+    A following cased letter forces ordinary sigma. An ignorable character
+    only does so if a cased letter follows it. Store transitions to keep
+    the table small, with the context in the low two bits.
+    """
+    transitions = []
+    previous = None
+    for code in range(0x110000):
+        probe = "AΣ" + chr(code)
+        if probe.lower()[1] == "σ":
+            context = 1  # cased
+        elif (probe + "A").lower()[1] == "σ":
+            context = 2  # case-ignorable
+        else:
+            context = 0
+        if context != previous:
+            transitions.append(code * 4 + context)
+            previous = context
+    return transitions
+
+
 config = Config()
 options = config.gen
 data = {
@@ -40,3 +64,4 @@ with output.open("w") as f:
     for name, value in data.items():
         raw = json.dumps(value, separators=(",", ":"), ensure_ascii=False)
         f.write(f'priv fn {name}_data() -> str {{ r##"{raw}"## }}\n')
+    f.write(f"priv fn sigma_context() -> Vec<u64> {{ {sigma_context()} }}\n")

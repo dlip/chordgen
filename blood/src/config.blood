@@ -88,7 +88,7 @@ priv fn setting_key(path: str, relative_gen: bool) -> str {
 // Walk the schema so a supplied parent cannot hide a missing child default.
 // Check ancestors of the requested scope before descending into them.
 priv fn collect(view: ConfigView, base: yaml.NodeId, parent: Option<yaml.NodeId>,
-                prefix: str, scope: str, relative_gen: bool, mut cfg: Settings) fails { Invalid } {
+                prefix: str, scope: str, relative_gen: bool, diagnostic: bool, mut cfg: Settings) fails { Invalid } {
     for i in 0..view.defaults.pair_count(base) {
         let .Some(k) = view.defaults.at(base, i * 2) else { break }
         let .Some(v) = view.defaults.at(base, i * 2 + 1) else { break }
@@ -113,9 +113,10 @@ priv fn collect(view: ConfigView, base: yaml.NodeId, parent: Option<yaml.NodeId>
             }
         }
         if expected == .Map && !translation(path) {
-            collect(view, v, supplied, path, scope, relative_gen, mut cfg)?
+            collect(view, v, supplied, path, scope, relative_gen, diagnostic, mut cfg)?
         } else if supplied is .Some(id) {
             read_field(view.explicit, id, path, key, mut cfg)?
+            if diagnostic { validate_field(view, v, id, key, mut cfg)? }
         } else {
             read_field(view.defaults, v, path, key, mut cfg)?
         }
@@ -126,13 +127,18 @@ priv fn collect(view: ConfigView, base: yaml.NodeId, parent: Option<yaml.NodeId>
 // Supplied IDs refer to view.explicit, including empty containers and parents.
 // Use relative_gen for existing generation consumers that use unprefixed keys.
 fn ConfigView.consume(view: ConfigView, scope: str, relative_gen: bool) -> Settings fails { Invalid } {
+    read_settings(view, scope, relative_gen, false)?
+}
+
+priv fn read_settings(view: ConfigView, scope: str, relative_gen: bool,
+                      diagnostic: bool) -> Settings fails { Invalid } {
     let cfg = Settings {
         supplied: Map.new<str,yaml.NodeId>(), maps: Map.new<str,Map<str,str>>(),
         kinds: Map.new<str,yaml.NodeKind>(), values: Map.new<str,str>(),
         lists: Map.new<str,Vec<str>>(), replacements: Map.new<str,str>()
     }
     let .Some(base) = view.defaults.root_id() else { fail Invalid { message: "Missing config defaults" } }
-    collect(view, base, view.explicit.root_id(), "", scope, relative_gen, mut cfg)?
+    collect(view, base, view.explicit.root_id(), "", scope, relative_gen, diagnostic, mut cfg)?
     if !scope.is_empty() && !cfg.kinds.contains(setting_key(scope, relative_gen)) {
         fail Invalid { message: "Unknown config field $scope" }
     }
@@ -143,6 +149,11 @@ priv fn settings(text: str) -> Settings fails { yaml.Error, Invalid, std.json.Ba
     let view = config_view(text)?
     let cfg = view.consume("gen", true)?
     cfg.replacements = cfg.maps.remove("key_replacement") ?? Map.new<str,str>()
+    validate_alts(cfg)?
+    cfg
+}
+
+priv fn validate_alts(cfg: Settings) fails { Invalid, std.json.Bad } {
     let allowed = std.json.decode<Map<str,Vec<str>>>(forms_data())?
     for name in allowed.keys_view() {
         let path = "alts.$name"
@@ -154,7 +165,6 @@ priv fn settings(text: str) -> Settings fails { yaml.Error, Invalid, std.json.Ba
             if !valid.contains(form) { fail Invalid { message: "Invalid $name form $form" } }
         }
     }
-    cfg
 }
 
 fn Settings.value(cfg: Settings, key: str) -> str {

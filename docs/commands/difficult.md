@@ -7,6 +7,26 @@ uv run chordgen difficult
 uv run chordgen -c /path/to/config.yaml difficult --limit 20
 ```
 
+The [standalone Blood executable](gen.md) can read the same history
+without Python. Run `chordgen-blood difficult` or
+`chordgen-blood -c /path/to/config.yaml difficult --limit 20`.
+Each ranking shows up to 10 forms by default. The limit must be a positive
+integer and does not affect the slot totals.
+
+The standalone report reads progress versions 2 through 4. It leaves
+legacy identities unbound and treats missing progress as empty history.
+Invalid inputs return status 1. If only individual cards are malformed,
+the report names their exact keys and still shows the valid evidence.
+The display limit also applies to the list of malformed keys.
+
+The standalone reader follows Blood’s file conventions. Use an empty file
+or `{}` for default settings, since an explicit YAML `null` root is rejected.
+Write settings explicitly. The report rejects YAML merge keys (`<<`) to
+avoid silently reading a different dictionary.
+The CSV reader accepts a UTF-8 byte order mark and requires quotes inside
+fields to be doubled within a quoted field. For portable history, keep
+the integer states and ISO dates written by the practice app.
+
 The command reads your selected config, its dictionary CSV, and
 `~/.config/chordgen/progress.json`. It does not change files, create missing
 directories, reassign chords, reset cards, or start a practice session.
@@ -79,8 +99,9 @@ valid cards remain visible, with a partial-report warning.
 A missing progress file is a normal fresh-learning state. A missing config
 or dictionary, malformed input, or unsupported progress version is an error,
 not an empty successful report. File-level input errors block the rankings.
-Exit status is 0 for valid reports, including empty ones; 1 for invalid
-inputs or cards; and 2 for invalid command-line arguments.
+Both commands return 0 for valid reports, including empty ones, and 1 for
+invalid inputs or cards. Invalid command-line arguments return 2 in Python
+and 1 in the standalone executable.
 
 ## Acting on the report
 
