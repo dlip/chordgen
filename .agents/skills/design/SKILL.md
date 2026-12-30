@@ -74,7 +74,8 @@ Invoke `$design baseline` separately after installing these skills on the target
    outputs from the reconstruction agent.
 6. Present the baseline for human review. Wait for explicit
    [ship](../team/SKILL.md#ship) to deliver the approved documentation to
-   the existing target. Never promote the baseline to a
+   the existing target. The shipping coordinator [retires `wip/baseline`](../team/SKILL.md#retire-shipped-branches)
+   by default after verified delivery. Never promote the baseline to a
    feature branch. Begin feature work once the complete reviewed baseline
    and local skills are present on the target.
 

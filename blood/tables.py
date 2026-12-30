@@ -5,10 +5,11 @@ from pathlib import Path
 from typing import get_args
 
 from chordgen import alt_generator as alt
-from chordgen.config import GenOptions
+from chordgen.config import Config
 from chordgen.keyboards import directional, standard
 
-options = GenOptions()
+config = Config()
+options = config.gen
 data = {
     "verb_overrides": alt._IRREGULAR_VERBS,
     "non_pluralizable": sorted(alt._NON_PLURALIZABLE),
@@ -31,6 +32,7 @@ data = {
     "switches": directional.FINGER_MAPPING,
     "directions": directional.DIRECTION_MAPPING,
     "defaults": options.model_dump(mode="json", exclude={"file"}),
+    "config_defaults": config.model_dump(mode="json"),
 }
 output = Path(__file__).parent / "src" / "tables.blood"
 with output.open("w") as f:
