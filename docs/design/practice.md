@@ -156,6 +156,12 @@ The directional view groups three rows into eight three-column fingers with an e
 
 ## Learning queue
 
+`chordgen-blood learn` and `chordgen-blood learn --recall` run a native terminal session against the selected layout and home-relative `progress.json`.
+The session opens with the [practice repertoire](#practice-repertoire), in-memory history reconciliation, daily budgets and initial queue described below.
+An invalid card or nonnumeric nonblank frequency stops the session with the affected form identified before saving.
+A missing history starts a new session.
+An empty queue shows the appropriate quota or no-words message without introducing a card.
+
 Use the [learn settings](../schema.md) to build an FSRS scheduler with desired retention 0.9, fuzzing disabled, five learning steps and two relearning steps by default.
 Each sequence contains at least one one-minute step.
 FSRS computes stability, difficulty, due times and retrievability.
@@ -177,8 +183,8 @@ Fill up to `show_words` (10) without duplicating queued forms or reselecting a f
 3. Spend remaining review places on other forms whose active-mode WPM average falls below the slow threshold, slowest first.
 4. Take unseen forms by descending numeric source frequency, using zero for blank and retaining repertoire order for ties.
 
-**Observed invalid input.** A nonempty frequency such as `bad` passes `check` and receives the weight floor during generation.
-When the new-card budget is positive, sorting the available mappings in learn can raise a numeric conversion error on that same cell.
+**Observed Python input discrepancy.** A nonempty frequency such as `bad` passes `check` and receives the weight floor during generation.
+When the new-card budget is positive, sorting the available mappings in Python learn can raise a numeric conversion error on that same cell.
 
 Both review buckets skip forms seen today.
 A new alt needs its own available base in Review and consumes its own new place.
@@ -208,6 +214,22 @@ Append positive WPM to `speed_samples` or `recall_speed_samples` and initialize 
 Later samples give `0.3 × sample + 0.7 × previous average`.
 Also append positive elapsed seconds for measured recall to that form's `recall_seconds`.
 Each of these arrays retains its newest 200 observations independently.
+
+### Native review commits
+
+Only the committing space after an exact prompt submits an answer.
+Use the attempt's error and assistance flags, measured duration and pre-answer speed threshold to obtain one rating.
+Pass it once to the native FSRS scheduler at the UTC commit time.
+Apply the returned card, current fingerprint, counters, lapse, daily usage and eligible observations to the same pending state.
+Serialize the complete v4 state, including accepted migrations, then replace the resolved progress file before advancing the queue.
+A failed save leaves the prior history intact, identifies the unsaved answer and ends the session without crediting it twice.
+An interrupted uncommitted attempt has no effect on the next launch.
+An accepted answer is immediately visible to Python practice and to both generators' [learned protection](interfaces.md#learned-mapping-guarantee).
+
+For example, with `learning_steps: 1`, a clean first answer to `cat` graduates it and makes a previously unseen `cats` eligible if a new-card place remains.
+An assisted first answer in recall mode gives Good without a recall observation.
+A mistake on a later Review attempt followed by a correction gives Again, increments lapses once and records no speed.
+Hiding upcoming words never changes the underlying queue order or budgets.
 
 ## Speed drills
 
