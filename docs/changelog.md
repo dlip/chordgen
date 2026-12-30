@@ -58,6 +58,11 @@
   On built-in standard QWERTY, an empty key map uses matching lowercase
   ASCII letters. Both `check` and `output` now identify missing source keys
   and point to `output.kanata.key_mapping`.
+- Retire matching local and remote ready branches and `wip/baseline` by
+  default after [verified integration](development.md#project-skills).
+- Add standalone command help with file destinations and validate arguments
+  before opening files. Embed portable configuration defaults and preserve
+  explicit empty lists and key maps.
 
 ## v2.3.0
 
