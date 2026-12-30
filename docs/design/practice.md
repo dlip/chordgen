@@ -262,6 +262,12 @@ Thus `well-read` becomes `wellread`, `don't` retains its apostrophe and a word w
 
 ### Cursor and feedback
 
+`chordgen-blood book PATH [--restart]` opens the same normalized token stream as `analyze` and starts a native terminal session.
+Validate the document, dictionary and history before changing any cursor, including on restart.
+Use the current practice mapping for each independently learned token's highlight, chord and slot.
+Unlearned forms stay typeable as ordinary text.
+The native display follows the navigation, punctuation, error feedback, WPM and hint rules below.
+
 Wrap greedily at `max_width` (80 characters by default or for nonpositive values), keeping oversized tokens whole and separating paragraphs by a blank line.
 Center the text block and keep the active line near the middle of the available height, refreshing on resize.
 Left and right move by word, skipping non-word tokens which remain visible.
@@ -281,8 +287,8 @@ An error inside the core or at the committing space reveals a learned hint and n
 Unlearned words and `reset_word_on_mistake: false` retain the error position.
 `always_show_chords` defaults to false and when enabled shows hints under all visible learned forms.
 The display prefers a lowercase primary lookup over an alt.
-The [drill hint discrepancy](#speed-drills) also applies here when a contraction claims an earlier slot.
-**Observed limitation.** Book builds separate hint tables from raw rows, so duplicate primary or case-variant alt spellings can overwrite earlier hints even though repertoire ownership keeps the first.
+The [drill hint discrepancy](#speed-drills) also affects Python book when a contraction claims an earlier slot.
+**Observed Python limitation.** Book builds separate hint tables from raw rows, so duplicate primary or case-variant alt spellings can overwrite earlier hints even though repertoire ownership keeps the first.
 
 Refresh WPM every second using accepted characters in the last `wpm_window_seconds` (30), including spaces and retyped characters.
 Divide by five and by the smaller of elapsed minutes since the first accepted character and window minutes, returning zero for no events or nonpositive duration.
@@ -297,6 +303,14 @@ Each entry stores `title`, zero-based `token_index` including non-word tokens an
 A missing or unparseable index defaults to zero.
 Clamp to the token range, seeking the next word if necessary or falling back to the last word.
 Only the token position persists, so resuming after completion returns to the last word.
+
+Blood and Python resume the same content at the same token even after the file moves or the display width changes.
+For example, in `Cat ... dogs!`, completing `Cat` and the space skips the punctuation-only token and saves index 2.
+A normal quit partway through `dogs!` leaves index 2 for the next session.
+Restart selects index 0 without changing other books.
+Blood saves only the affected entry by replacing the complete cursor file, retaining all other book entries.
+On malformed cursor storage or a failed save, preserve the previous file and report the problem.
+No operation changes FSRS state or drill scores.
 
 ## Background saves
 
