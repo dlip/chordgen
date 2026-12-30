@@ -5,7 +5,7 @@ The user owns the dictionary after setup.
 Generation, firmware export and practice are separate operations that exchange files.
 Changing a CSV does not update a device or prove that its installed bindings agree with practice.
 
-This baseline describes [source revision 7dc193d](https://github.com/dlip/chordgen/tree/7dc193d09bddf1f7d2f30aab2eca5c1b5e4004d8) on `dlip/blood` (2.4.0).
+The original baseline corresponds to [source revision 7dc193d](https://github.com/dlip/chordgen/tree/7dc193d09bddf1f7d2f30aab2eca5c1b5e4004d8) on `dlip/blood` (2.4.0).
 The [product overview](https://github.com/dlip/chordgen/blob/7dc193d09bddf1f7d2f30aab2eca5c1b5e4004d8/README.md), [home page](../index.md), [quickstart](../quickstart.md) and [chording guide](../concepts/chording.md) describe the user experience.
 The capability pages specify the normal contract and call out observed limitations separately.
 A limitation records what a user can encounter without prescribing that future versions repeat it.
@@ -39,17 +39,19 @@ Run `chordgen check` before `chordgen output` and inspect the generated bindings
 
 Python modules below are relative to `src/chordgen/` and use the `.py` suffix unless shown.
 Native modules are relative to `blood/src/` and use the `.blood` suffix.
+The [standalone command surface](interfaces.md#standalone-commands) shares the Python command names and file contracts.
+Python remains available as a reference implementation and supplies development tools.
 
 | Boundary | Python | Blood |
 | --- | --- | --- |
 | Entry, paths and settings | Empty package marker `__init__`, `cli`, `constants`, `config`, path type in `pydantic` | `cli` owns main, `config` parses generation settings and constructs layouts, `tables` embeds data |
 | Editable records and practice mappings | `chord` | `dictionary`, `progress` |
-| Acquisition and editing | `vocab/__init__` registry, `vocab/base` source interface, `vocab/subtlex`, `vocab/pipeline`, `add` | Reads an existing CSV |
+| Acquisition and editing | `vocab/__init__` registry, `vocab/base` source interface, `vocab/subtlex`, `vocab/pipeline`, `add` | [Sources and dictionary editing](vocabulary.md) |
 | English families | `alt_generator` | `english` adapter and local `pattern-en` library |
 | Feasible keys and cost | `keyboards/__init__`, `keyboards/standard`, `keyboards/directional`, `utils`, `scorer` | `config`, `score` |
 | Solve and publish files | `gen`, `assigner`, `cli`, `srs` | `pipeline`, `main` for tiers and recovery, `match`, `progress`, `save` |
-| Export and inspection | `check`, `output/__init__`, `output/qmk`, `output/zmk`, `output/kanata`, `output/charachorder`, `output/training` | Uses Python for these commands |
-| Practice, display and reports | `srs`, `keyboard_view`, `learn`, `learn.css`, `drill`, `book`, `analysis` | Only mapping identity and progress reconciliation during generation |
+| Export and inspection | `check`, `output/__init__`, `output/qmk`, `output/zmk`, `output/kanata`, `output/charachorder`, `output/training` | [Export selection and diagnostics](exports.md) |
+| Practice, display and reports | `srs`, `keyboard_view`, `learn`, `learn.css`, `drill`, `book`, `analysis` | [Mapping identity and practice state](practice.md) |
 
 Under `blood/pattern-en/src/`, `english` exposes the library, `nouns` consumes `rules`, `verbs` consumes `lexicon`, `adjectives` grades adjectives and `english_tests` exercises the API.
 The [library reference](https://github.com/dlip/chordgen/blob/7dc193d09bddf1f7d2f30aab2eca5c1b5e4004d8/blood/pattern-en/README.md) defines its scope independently of Chordgen.
