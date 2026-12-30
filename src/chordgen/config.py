@@ -1,4 +1,5 @@
 from pathlib import Path
+from string import ascii_lowercase
 from typing import Literal
 import yaml
 
@@ -532,6 +533,20 @@ class Config(BaseModel):
             "command palette (Ctrl+P)."
         ),
     )
+
+    def exporter(self, name: str):
+        """Resolve layout-dependent defaults without changing saved settings."""
+        output = getattr(self.output, name)
+        keyboard = self.gen.keyboard
+        if (
+            name == "kanata"
+            and not output.key_mapping
+            and keyboard.type == "standard"
+            and keyboard.standard.layout == "qwerty"
+        ):
+            letters = {key: key for key in ascii_lowercase}
+            return output.model_copy(update={"key_mapping": letters})
+        return output
 
 
 def save_config(config: "Config", config_file: Path = DEFAULT_CONFIG) -> None:

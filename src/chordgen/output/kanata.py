@@ -11,6 +11,10 @@ key_map = {
 }
 
 
+class KanataTranslationError(ValueError):
+    """A stored chord key has no corresponding Kanata source key."""
+
+
 class KanataOutput(BaseModel):
     file: File = CONFIG_DIR / "kanata_chords.kbd"
     chord_keys: list[str] = ["prtsc"]
@@ -23,14 +27,20 @@ class KanataOutput(BaseModel):
 
     key_mapping: dict[str, str] = Field(
         default={},
-        description="Since Kanata combos are based in the layout in defsrc (probably qwerty) you will need to remap the letters if you are using a custom layout eg. 'a': 'b'",
+        description=(
+            "Map stored chord keys to Kanata defsrc keys. An empty map uses "
+            "matching lowercase ASCII letters on built-in standard QWERTY only. "
+            "Otherwise map every selected chord key explicitly."
+        ),
     )
 
     def translate_chord(self, chord):
         result = []
         for key in chord:
             if key not in self.key_mapping:
-                raise ValueError(f"No key_map for {key}")
+                raise KanataTranslationError(
+                    f"Missing Kanata source key for {key!r} in output.kanata.key_mapping"
+                )
             result.append(self.key_mapping[key])
         return result
 

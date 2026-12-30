@@ -1,11 +1,9 @@
 # Quickstart
 
-!!! warning "Known issue with the default export"
-    The default Kanata key map is empty, so `chordgen output` can stop
-    before writing the training file. Until this [export bug](design/exports.md#default-quickstart)
-    is fixed, edit `~/.config/chordgen/config.yaml` after setup.
-    Remove `kanata` from `output.formats` if you don't use it, or supply
-    `output.kanata.key_mapping` for every chord key if you do.
+The built-in standard QWERTY layout works with all five default output
+formats without configuration edits. For another layout, configure
+[Kanata source keys](output-formats/kanata.md#source-keys) or remove
+`kanata` from `output.formats` if you don't use it.
 
 ```sh
 pip install chordgen

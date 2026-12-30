@@ -19,6 +19,7 @@ from chordgen.config import (
     save_config,
 )
 from chordgen.constants import CONFIG_DIR
+from chordgen.output.kanata import KanataTranslationError
 from chordgen.gen import generate, write_chords
 from chordgen.srs import load_progress, save_progress
 from chordgen.vocab import SOURCES
@@ -251,10 +252,13 @@ def output():
     chords = load_file(State.config.gen.file)
     validate_chords(chords)
 
-    for format in State.config.output.formats:
-        print(f"Running output format '{format}'")
-        format = getattr(State.config.output, format)
-        format.output(chords)
+    for name in State.config.output.formats:
+        print(f"Running output format '{name}'")
+        try:
+            State.config.exporter(name).output(chords)
+        except KanataTranslationError as exc:
+            typer.echo(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
 
 
 @app.command()

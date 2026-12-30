@@ -54,6 +54,10 @@
 - Both generators now reject a `gen --preserve-learned` proposal if it
   would change a learned mapping. They report the conflicting CSV records
   and leave files untouched, even with `--yes` or `--dry-run`.
+- Fix the default Kanata export so the quickstart writes all five formats.
+  On built-in standard QWERTY, an empty key map uses matching lowercase
+  ASCII letters. Both `check` and `output` now identify missing source keys
+  and point to `output.kanata.key_mapping`.
 
 ## v2.3.0
 

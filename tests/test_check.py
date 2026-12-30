@@ -249,6 +249,80 @@ def test_translation_errors_block_target(name):
     assert any(f"Export {name}: BLOCKED;" in line for line in report.summary)
 
 
+def test_kanata_default_and_explicit_identity_match(files, tmp_path):
+    path, config = files
+    kanata = tmp_path / "kanata.kbd"
+    training = tmp_path / "training.txt"
+    settings = {
+        "gen": {"file": str(config.gen.file)},
+        "output": {
+            "formats": ["kanata", "training"],
+            "kanata": {"file": str(kanata)},
+            "training": {"file": str(training)},
+        },
+    }
+    with config.gen.file.open("w", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=CSV_FIELDS)
+        writer.writeheader()
+        writer.writerow(row("cat", "ct", alt1="cats"))
+        writer.writerows(row(key, key) for key in "abcdefghi")
+    runner = CliRunner()
+    path.write_text(yaml.safe_dump(settings))
+    result = runner.invoke(cli.app, ["-c", str(path), "check"])
+    assert result.exit_code == 0
+    assert "Export kanata: 11/11" in result.output
+    assert runner.invoke(cli.app, ["-c", str(path), "output"]).exit_code == 0
+    assert yaml.safe_load(path.read_text())["output"]["kanata"]["key_mapping"] == {}
+    assert training.read_text() == "cat a b c d e f g h i\nct  a b c d e f g h i\n"
+    default = kanata.read_bytes()
+    assert b"(prtsc lalt c t) (macro c a t s spc) 100 first-release ()" in default
+    settings["output"]["kanata"]["key_mapping"] = {k: k for k in "abcdefghit"}
+    path.write_text(yaml.safe_dump(settings))
+    kanata.unlink()
+    assert runner.invoke(cli.app, ["-c", str(path), "output"]).exit_code == 0
+    assert kanata.read_bytes() == default
+
+
+@pytest.mark.parametrize("mapping, layout, missing", [
+    ({"t": "x"}, "qwerty", "e"),
+    ({}, "colemak", "t"),
+])
+def test_kanata_failure_stops_before_overwrite(files, tmp_path, mapping, layout, missing):
+    path, config = files
+    config.gen.keyboard.standard.layout = layout
+    config.output.formats = ["qmk", "kanata", "training"]
+    config.output.kanata.file = tmp_path / "kanata.kbd"
+    config.output.kanata.file.write_text("previous")
+    config.output.kanata.key_mapping = mapping
+    config.output.training.file = tmp_path / "training.txt"
+    path.write_text(yaml.safe_dump(config.model_dump()))
+    before = snapshot(tmp_path)
+    runner = CliRunner()
+    for command in ("check", "output"):
+        result = runner.invoke(cli.app, ["-c", str(path), command])
+        assert result.exit_code == 1
+        assert repr(missing) in result.output and "output.kanata.key_mapping" in result.output
+        if command == "check":
+            assert "export.kanata.translation" in result.output
+            assert "Export kanata: BLOCKED" in result.output
+            assert snapshot(tmp_path) == before
+    assert "SUBS(" in config.output.qmk.file.read_text()
+    assert config.output.kanata.file.read_text() == "previous"
+    assert not config.output.training.file.exists()
+
+
+def test_kanata_translates_only_selected_rows(tmp_path):
+    config = config_for("kanata")
+    config.output.kanata.file = tmp_path / "kanata.kbd"
+    config.output.kanata.limit = 1
+    rows = [row("blank", ""), row("cat", "ct"), row("symbol", "c;")]
+    assert "export.kanata.translation" not in codes(check_dictionary(config, rows))
+    config.exporter("kanata").output(rows)
+    assert "(prtsc c t)" in config.output.kanata.file.read_text()
+    config.output.kanata.limit = 0
+    assert "export.kanata.translation" in codes(check_dictionary(config, rows))
+
+
 def test_resolved_key_and_modifier_collisions():
     config = config_for("kanata")
     config.output.kanata.key_mapping = {"a": "x", "b": "x"}

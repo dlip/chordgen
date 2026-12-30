@@ -284,7 +284,7 @@ def _check_exports(config: Config, rows: list[Chord], repertoire: dict[str, Prac
 
     expected = {identity(mapping) for mapping in repertoire.values()}
     for name in dict.fromkeys(config.output.formats):
-        output = getattr(config.output, name)
+        output = config.exporter(name)
         selected = assigned_rows(rows, output.limit) if name in {"zmk", "kanata"} else all_rows
         primary_only = name in {"charachorder", "training"}
         if name == "training":

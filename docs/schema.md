@@ -461,7 +461,7 @@
     - <a id="%24defs/KanataOutput/properties/alt3_keys/items"></a>**Items** *(string)*
   - <a id="%24defs/KanataOutput/properties/limit"></a>**`limit`** *(integer)*: Default: `0`.
   - <a id="%24defs/KanataOutput/properties/chord_timeout"></a>**`chord_timeout`** *(integer)*: Default: `100`.
-  - <a id="%24defs/KanataOutput/properties/key_mapping"></a>**`key_mapping`** *(object)*: Since Kanata combos are based in the layout in defsrc (probably qwerty) you will need to remap the letters if you are using a custom layout eg. 'a': 'b'. Can contain additional properties. Default: `{}`.
+  - <a id="%24defs/KanataOutput/properties/key_mapping"></a>**`key_mapping`** *(object)*: Map stored chord keys to Kanata defsrc keys. An empty map uses matching lowercase ASCII letters on built-in standard QWERTY only. Otherwise map every selected chord key explicitly. Can contain additional properties. Default: `{}`.
     - <a id="%24defs/KanataOutput/properties/key_mapping/additionalProperties"></a>**Additional properties** *(string)*
 - <a id="%24defs/KeyboardOptions"></a>**`KeyboardOptions`** *(object)*
   - <a id="%24defs/KeyboardOptions/properties/type"></a>**`type`** *(string)*: Must be one of: "standard" or "directional". Default: `"standard"`.
