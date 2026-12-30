@@ -5,6 +5,11 @@ namespace chordgen
 priv fn stage(path: str, bytes: [u8]) -> std.path.OsPath
     needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let mode = std.sys.Fs.stat(path)?.mode.to_u32() & 0o777
+    stage_mode(path, bytes, mode)?
+}
+
+priv fn stage_mode(path: str, bytes: [u8], mode: u32) -> std.path.OsPath
+    needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let file = std.sys.AtomicFile.create(path, 0o600)?
     let (tmp, fd) = std.sys.AtomicFile.into_parts(move file)
     errdefer discard_temp(tmp)
@@ -50,15 +55,36 @@ priv fn publish_pair(csv: std.path.OsPath, dictionary: std.path.OsPath,
     discard_temp(backup)
 }
 
+priv fn save_file(path: str, bytes: [u8])
+    needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    try {
+        // Only a missing directory entry permits creation. A dangling link
+        // must pass through resolution and the existing target's stat.
+        let exists = try {
+            let _ = std.sys.Fs.lstat(path)?
+            true
+        } catch {
+            std.sys.IoError { kind: .NotFound, .. } => false,
+            _ => ?
+        }
+        let target = if exists { std.sys.Fs.resolve(path)? } else { path.clone() }
+        let tmp = if exists { stage(target, bytes)? } else { stage_mode(target, bytes, 0o600)? }
+        errdefer discard_temp(tmp)
+        std.sys.Fs.rename_os(tmp, std.path.OsPath.from_str(target))?
+    } catch {
+        std.sys.IoError { kind, .. } => fail std.sys.IoError { kind, path: path.clone() },
+    }
+}
+
 priv fn save_generation(file: str, original: [u8], output: [u8], path: str, updated: str)
     needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, Invalid } {
+    if updated.is_empty() {
+        save_file(file, output)?
+        return
+    }
     let csv = stage(file, output)?
     errdefer discard_temp(csv)
     let dictionary = std.path.OsPath.from_str(file)
-    if updated.is_empty() {
-        std.sys.Fs.rename_os(csv, dictionary)?
-        return
-    }
     // Both files must be ready before the first rename. A late failure of
     // the second rename can still occur, so keep a staged copy for rollback.
     let cards = stage(path, updated)?
@@ -86,5 +112,53 @@ test "failed progress rename rolls back the published dictionary" {
         assert std.sys.Fs.read_text("dictionary")? == "old"
         assert std.sys.Fs.read_text("progress")? == "unchanged"
         assert !std.sys.Fs.exists("backup")?
+    }
+}
+
+priv fn check_save_file(dir: str)
+    needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, Invalid, std.Malformed } {
+    let target = "$dir/words"
+    let link = "$dir/link"
+    save_file(target, "old")?
+    assert std.sys.Fs.stat(target)?.mode.to_u32() & 0o777 == 0o600
+    {
+        let fd = std.sys.Fs.open(target, .Read)?
+        defer std.sys.Fs.close(move fd)?
+        std.sys.set_file_mode(fd, 0o640)?
+    }
+    std.sys.Fs.symlink("words", link)?
+    save_generation(link, "old", "new", "$dir/unused", "")?
+    assert std.sys.Fs.read_link(link)? == "words"
+    assert std.sys.Fs.read_text(target)? == "new"
+    assert std.sys.Fs.stat(target)?.mode.to_u32() & 0o777 == 0o640
+    assert std.sys.Fs.list(dir)?.len() == 2
+
+    std.sys.Fs.remove(target)?
+    let rejected = try {
+        save_file(link, "bad")?
+        false
+    } catch {
+        std.sys.IoError { path, .. } => path == link,
+    }
+    assert rejected
+    assert std.sys.Fs.read_link(link)? == "words"
+    assert std.sys.Fs.list(dir)?.len() == 1
+
+    // A directory allows staging but rejects the final file rename.
+    std.sys.Fs.create_dir(target)?
+    let failed = try {
+        save_file(target, "bad")?
+        false
+    } catch {
+        std.sys.IoError { path, .. } => path == target,
+    }
+    assert failed
+    assert std.sys.Fs.stat(target)?.kind == .Dir
+    assert std.sys.Fs.list(dir)?.len() == 2
+}
+
+test "single saves preserve links and permissions and clean up failed replacements" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("chordgen-save", check_save_file)?
     }
 }

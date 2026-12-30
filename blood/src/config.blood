@@ -12,7 +12,25 @@ priv fn characters(s: str) -> Vec<str> {
     result
 }
 
+struct ConfigView {
+    explicit: yaml.Doc
+    defaults: yaml.Doc
+}
+
+priv fn config_view(text: str) -> ConfigView fails { yaml.Error, Invalid } {
+    let doc = yaml.parse(text)?
+    if doc.root_id() is .Some(root) {
+        // The YAML parser represents a bare document marker as an implicit empty scalar.
+        let empty = doc.kind(root) == .Scalar && doc.scalar_style(root) == .Plain &&
+            doc.as_bytes(root).is_empty() && !doc.tag(root).is_some() && !doc.anchor(root).is_some()
+        if doc.kind(root) != .Map && !empty { fail Invalid { message: "Expected a config mapping" } }
+    }
+    ConfigView { explicit: move doc, defaults: yaml.parse(config_defaults_data())? }
+}
+
 struct Settings {
+    supplied: Map<str, yaml.NodeId>
+    maps: Map<str, Map<str, str>>
     kinds: Map<str, yaml.NodeKind>
     values: Map<str, str>
     lists: Map<str, Vec<str>>
@@ -24,59 +42,260 @@ priv fn scalar(doc: yaml.Doc, id: yaml.NodeId) -> str fails { Invalid } {
     s
 }
 
-priv fn collect(doc: yaml.Doc, id: yaml.NodeId, path: str, mut cfg: Settings) fails { Invalid } {
-    if doc.kind(id) != .Map { fail Invalid { message: "Expected mapping at $path" } }
+priv fn translation(path: str) -> bool {
+    path == "gen.key_replacement" || path == "output.qmk.key_codes" ||
+        path == "output.kanata.key_mapping"
+}
+
+// Python reads plain scalars with PyYAML's legacy implicit types. Blood's
+// core schema accepts "off" as a filename but treats "1e3" as a number.
+// Quoting or explicitly tagging a string bypasses implicit resolution.
+priv fn output_string(doc: yaml.Doc, id: yaml.NodeId, value: str) -> bool fails { Invalid } {
+    if doc.tag(id) is .Some(tag) { return std.bytes.eq(tag, "tag:yaml.org,2002:str") }
+    if doc.scalar_style(id) != .Plain { return true }
+    if doc.is_null(id) || doc.as_bool(id).is_some() { return false }
+    match value {
+        "off" | "Off" | "OFF" | "on" | "On" | "ON" |
+        "yes" | "Yes" | "YES" | "no" | "No" | "NO" | "=" | "<<" => { return false },
+        _ => {}
+    }
+    if value.is_empty() || !value.is_char_boundary(1) || !"+-.0123456789".contains(value[0..1]) { return true }
+    for pattern in [
+        r#"^[+-]?(0b[01_]+|0x[0-9a-fA-F_]+|0[0-7_]*|[1-9][0-9_]*(:[0-5]?[0-9])*)$"#,
+        r#"^([+-]?[0-9][0-9_]*\.[0-9_]*|\.[0-9][0-9_]*)([eE][+-][0-9]+)?$"#,
+        r#"^([+-]?\.(inf|Inf|INF)|\.(nan|NaN|NAN)|[+-]?[0-9][0-9_]*(:[0-5]?[0-9])+\.[0-9_]*)$"#,
+        r#"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"#,
+        r#"^[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}([Tt]|[ \t]+)[0-9]{1,2}:[0-9]{2}:[0-9]{2}(\.[0-9]*)?([ \t]*(Z|[+-][0-9]{1,2}(:[0-9]{2})?))?$"#
+    ] {
+        let matcher = try { regex.Matcher.compile(pattern, regex.CompileOptions {})? }
+            catch { _ => fail Invalid { message: "Cannot validate output file path" } }
+        if regex.is_match(matcher, value) { return false }
+    }
+    true
+}
+
+priv fn field_text(doc: yaml.Doc, id: yaml.NodeId, path: str, exporting: bool) -> str fails { Invalid } {
+    let node = if exporting && path.starts_with("output.") { resolved_node(doc, id)? } else { id }
+    let value = scalar(doc, node)?
+    if exporting && path.starts_with("output.") && !output_string(doc, node, value)? {
+        fail Invalid { message: "Expected string at $path, got '$value'" }
+    }
+    value
+}
+
+// Read YAML merges from lowest to highest precedence. Local entries win,
+// and earlier mappings in a merge sequence override later mappings.
+priv fn resolved_node(doc: yaml.Doc, node: yaml.NodeId) -> yaml.NodeId fails { Invalid } {
+    let .Some(id) = doc.resolve(node) else { fail Invalid { message: "Unresolved YAML alias" } }
+    id
+}
+
+priv fn merge_key(doc: yaml.Doc, key: yaml.NodeId) -> bool fails { Invalid } {
+    let node = resolved_node(doc, key)?
+    if doc.tag(node) is .Some(tag) { return std.bytes.eq(tag, "tag:yaml.org,2002:merge") }
+    doc.scalar_style(node) == .Plain && doc.as_str(node) == .Some("<<")
+}
+
+priv fn mapping_sources(doc: yaml.Doc, node: yaml.NodeId, depth: u64,
+                        mut sources: Vec<yaml.NodeId>) fails { Invalid } {
+    if depth >= 128 || sources.len() >= 10000 { fail Invalid { message: "Too many YAML merges" } }
+    let id = resolved_node(doc, node)?
+    if doc.kind(id) != .Map { fail Invalid { message: "Expected a mapping for YAML merge" } }
     for i in 0..doc.pair_count(id) {
         let .Some(k) = doc.at(id, i * 2) else { break }
+        if !merge_key(doc, k)? { continue }
         let .Some(v) = doc.at(id, i * 2 + 1) else { break }
-        let name = scalar(doc, k)?
-        let key = if path.is_empty() { name.clone() } else { "$path.$name" }
-        // The embedded defaults define the shape of every setting except file.
-        let kind = doc.kind(v)
-        if key == "file" {
-            if kind != .Scalar || doc.is_null(v) || doc.as_bool(v).is_some() ||
-               doc.as_f64(v).is_some() || scalar(doc, v)?.trim().is_empty() {
-                fail Invalid { message: "Expected a file path at gen.file" }
+        let source = resolved_node(doc, v)?
+        if doc.kind(source) == .Seq {
+            let j = doc.child_count(source)
+            while j > 0 {
+                j -= 1
+                if doc.at(source, j) is .Some(item) { mapping_sources(doc, item, depth + 1, mut sources)? }
             }
-        } else if cfg.kinds.lookup(key) is .Some(expected) {
-            if kind != expected { fail Invalid { message: "Expected $expected at gen.$key" } }
         } else {
-            cfg.kinds.insert(key.clone(), kind)
+            mapping_sources(doc, source, depth + 1, mut sources)?
         }
-        if path == "key_replacement" {
-            let target = scalar(doc, v)?
-            if characters(name).len() != 1 || characters(target).len() != 1 ||
-               name.trim().is_empty() || name != std.text.lower(name) ||
-               target != std.text.lower(target) || target == std.text.upper(target) {
-                fail Invalid { message: "Invalid key replacement $name" }
+    }
+    sources.push(id)
+}
+
+// PyYAML resolves plain base prefixes before validation. A quoted "010"
+// remains decimal, while a plain 010 is octal.
+priv fn output_number(doc: yaml.Doc, id: yaml.NodeId, raw: str, path: str) -> str fails { Invalid } {
+    let text = raw.trim().replace("_", "")
+    let tagged_float = if doc.tag(id) is .Some(tag) {
+        std.bytes.eq(tag, "tag:yaml.org,2002:float")
+    } else { false }
+    let plain = !tagged_float && !output_string(doc, id, raw)?
+    if plain {
+        match std.text.lower(text) {
+            "on" | "true" | "yes" => { return "1" },
+            "off" | "false" | "no" => { return "0" },
+            _ => {}
+        }
+    }
+    let sign = if text.starts_with("-") { "-" } else { "" }
+    let digits = if text.starts_with("-") || text.starts_with("+") { text[1..].clone() } else { text.clone() }
+    try {
+        if plain && digits.starts_with("0x") { return "${std.num.parse_i64_radix("$sign${digits[2..]}", 16)?}" }
+        if plain && digits.starts_with("0b") { return "${std.num.parse_i64_radix("$sign${digits[2..]}", 2)?}" }
+        if tagged_float || (plain && digits.contains(".")) {
+            let number: f64 = 0.0
+            for part in digits.split(":") {
+                number = number * 60.0 + std.num.parse_f64(part)?
             }
-            cfg.replacements.insert(name, target)
-        } else if kind == .Map {
-            collect(doc, v, key, mut cfg)?
-        } else if kind == .Seq {
-            let items = Vec.new<str>()
-            for j in 0..doc.child_count(v) {
-                if doc.at(v, j) is .Some(item) { items.push(scalar(doc, item)?) }
+            if number >= 0.0 && number < 9223372036854775808.0 && number.floor() == number {
+                return "$sign${number.to_i64()}"
             }
-            cfg.lists.insert(key, move items)
+            fail Invalid { message: "Expected integer at $path, got '$raw'" }
+        }
+        if plain && digits.contains(":") {
+            let value = 0i64
+            for field in digits.split(":") {
+                value = std.i64.checked_mul(value, 60)?
+                value = std.i64.checked_add(value, std.num.parse_i64("$sign$field")?)?
+            }
+            return "$value"
+        }
+        if digits.contains(".") {
+            let parts = digits.split(".")
+            if parts.len() == 2 && parts[1].replace("0", "").is_empty() {
+                return "${std.num.parse_i64("$sign${parts[0]}")?}"
+            }
+        }
+        if plain && digits.starts_with("0") { return "${std.num.parse_i64_radix(text, 8)?}" }
+        "${std.num.parse_i64(text)?}"
+    } catch { _ => fail Invalid { message: "Expected integer at $path, got '$raw'" } }
+}
+
+priv fn read_field(doc: yaml.Doc, id: yaml.NodeId, path: str, key: str, exporting: bool, mut cfg: Settings) fails { Invalid } {
+    if doc.kind(id) == .Seq {
+        let items = Vec.new<str>()
+        for j in 0..doc.child_count(id) {
+            if doc.at(id, j) is .Some(item) { items.push(field_text(doc, item, path, exporting)?) }
+        }
+        cfg.lists.insert(key.clone(), move items)
+    } else if translation(path) {
+        let entries = Map.new<str,str>()
+        let sources = Vec.new<yaml.NodeId>()
+        if exporting && path.starts_with("output.") { mapping_sources(doc, id, 0, mut sources)? }
+        else { sources.push(id) }
+        for source in sources {
+            for i in 0..doc.pair_count(source) {
+                let .Some(k) = doc.at(source, i * 2) else { break }
+                let .Some(v) = doc.at(source, i * 2 + 1) else { break }
+                if exporting && path.starts_with("output.") && merge_key(doc, k)? { continue }
+                let name = field_text(doc, k, path, exporting)?
+                let target = field_text(doc, v, path, exporting)?
+                if path == "gen.key_replacement" &&
+                   (characters(name).len() != 1 || characters(target).len() != 1 ||
+                    name.trim().is_empty() || name != std.text.lower(name) ||
+                    target != std.text.lower(target) || target == std.text.upper(target)) {
+                    fail Invalid { message: "Invalid key replacement $name" }
+                }
+                entries.insert(name, target)
+            }
+        }
+        cfg.maps.insert(key.clone(), move entries)
+    } else {
+        let value = scalar(doc, id)?
+        let file = path == "gen.file" || (exporting && path.starts_with("output.") &&
+            (path.ends_with(".file") || path.ends_with("_file")))
+        let wrong_type = if path == "gen.file" && !exporting {
+            doc.is_null(id) || doc.as_bool(id).is_some() || doc.as_f64(id).is_some()
+        } else { file && !output_string(doc, id, value)? }
+        if file && (wrong_type || value.trim().is_empty()) {
+            fail Invalid { message: "Expected a file path at $path, got '$value'" }
+        }
+        if exporting && path.starts_with("output.") && (path.ends_with(".limit") || path.ends_with(".chord_timeout")) {
+            value = output_number(doc, id, value, path)?
+        }
+        cfg.values.insert(key.clone(), value)
+    }
+}
+
+priv fn setting_key(path: str, relative_gen: bool) -> str {
+    if relative_gen && path.starts_with("gen.") { return path[4..].clone() }
+    path.clone()
+}
+
+// Walk the schema so a supplied parent cannot hide a missing child default.
+// Check ancestors of the requested scope before descending into them.
+priv fn collect(view: ConfigView, base: yaml.NodeId, parent: Option<yaml.NodeId>,
+                prefix: str, scope: str, relative_gen: bool, diagnostic: bool, mut cfg: Settings) fails { Invalid } {
+    let exporting = !relative_gen && !diagnostic
+    let sources = Vec.new<yaml.NodeId>()
+    if parent is .Some(root) {
+        if !exporting || view.explicit.kind(root) != .Map { sources.push(root) }
+        else { mapping_sources(view.explicit, root, 0, mut sources)? }
+    }
+    for i in 0..view.defaults.pair_count(base) {
+        let .Some(k) = view.defaults.at(base, i * 2) else { break }
+        let .Some(v) = view.defaults.at(base, i * 2 + 1) else { break }
+        let name = scalar(view.defaults, k)?
+        let path = if prefix.is_empty() { name.clone() } else { "$prefix.$name" }
+        if !scope.is_empty() && path != scope && !path.starts_with("$scope.") &&
+            !scope.starts_with("$path.") { continue }
+        let key = setting_key(path, relative_gen)
+        let expected = view.defaults.kind(v)
+        cfg.kinds.insert(key.clone(), expected)
+        let supplied: Option<yaml.NodeId> = .None
+        for root in sources {
+            if view.explicit.get(root, name) is .Some(found) {
+                supplied = if !exporting { .Some(found) } else { .Some(resolved_node(view.explicit, found)?) }
+            }
+            if path == "learn" && !supplied.is_some() {
+                supplied = view.explicit.get(root, "train")
+            }
+        }
+        if supplied is .Some(id) {
+            cfg.supplied.insert(key.clone(), id)
+            if view.explicit.kind(id) != expected {
+                fail Invalid { message: "Expected $expected at $path" }
+            }
+        }
+        if expected == .Map && !translation(path) {
+            collect(view, v, supplied, path, scope, relative_gen, diagnostic, mut cfg)?
+        } else if supplied is .Some(id) {
+            read_field(view.explicit, id, path, key, exporting, mut cfg)?
+            if diagnostic { validate_field(view, v, id, key, mut cfg)? }
         } else {
-            cfg.values.insert(key, scalar(doc, v)?)
+            read_field(view.defaults, v, path, key, exporting, mut cfg)?
         }
     }
 }
 
-priv fn settings(text: str) -> Settings fails { yaml.Error, Invalid, std.json.Bad } {
+// A dotted scope selects one subtree. Empty selects all sections.
+// Supplied IDs refer to view.explicit, including empty containers and parents.
+// Use relative_gen for existing generation consumers that use unprefixed keys.
+fn ConfigView.consume(view: ConfigView, scope: str, relative_gen: bool) -> Settings fails { Invalid } {
+    read_settings(view, scope, relative_gen, false)?
+}
+
+priv fn read_settings(view: ConfigView, scope: str, relative_gen: bool,
+                      diagnostic: bool) -> Settings fails { Invalid } {
     let cfg = Settings {
+        supplied: Map.new<str,yaml.NodeId>(), maps: Map.new<str,Map<str,str>>(),
         kinds: Map.new<str,yaml.NodeKind>(), values: Map.new<str,str>(),
         lists: Map.new<str,Vec<str>>(), replacements: Map.new<str,str>()
     }
-    let defaults = yaml.parse(defaults_data())?
-    if defaults.root_id() is .Some(root) { collect(defaults, root, "", mut cfg)? }
-    let doc = yaml.parse(text)?
-    if doc.root_id() is .Some(root) {
-        if doc.kind(root) != .Map { fail Invalid { message: "Expected a config mapping" } }
-        if doc.get(root, "gen") is .Some(id) { collect(doc, id, "", mut cfg)? }
+    let .Some(base) = view.defaults.root_id() else { fail Invalid { message: "Missing config defaults" } }
+    collect(view, base, view.explicit.root_id(), "", scope, relative_gen, diagnostic, mut cfg)?
+    if !scope.is_empty() && !cfg.kinds.contains(setting_key(scope, relative_gen)) {
+        fail Invalid { message: "Unknown config field $scope" }
     }
+    cfg
+}
+
+priv fn settings(text: str) -> Settings fails { yaml.Error, Invalid, std.json.Bad } {
+    let view = config_view(text)?
+    let cfg = view.consume("gen", true)?
+    cfg.replacements = cfg.maps.remove("key_replacement") ?? Map.new<str,str>()
+    validate_alts(cfg)?
+    cfg
+}
+
+priv fn validate_alts(cfg: Settings) fails { Invalid, std.json.Bad } {
     let allowed = std.json.decode<Map<str,Vec<str>>>(forms_data())?
     for name in allowed.keys_view() {
         let path = "alts.$name"
@@ -88,7 +307,6 @@ priv fn settings(text: str) -> Settings fails { yaml.Error, Invalid, std.json.Ba
             if !valid.contains(form) { fail Invalid { message: "Invalid $name form $form" } }
         }
     }
-    cfg
 }
 
 fn Settings.value(cfg: Settings, key: str) -> str {
@@ -208,4 +426,101 @@ test "read nested config and default qwerty" {
     assert cfg.flag("debug")?
     assert cfg.list("ignore_words").len() == 2
     assert layout(cfg)?.rows[0][1] == "q"
+}
+
+test "full defaults and explicit parents stay distinguishable" {
+    let view = config_view("output: {zmk: {limit: 0}}\ntrain: {show_words: 2}\n")?
+    let cfg = view.consume("", false)?
+    let .Some(id) = cfg.supplied.lookup("output.zmk") else { fail Invalid { message: "Missing parent" } }
+    assert view.explicit.kind(id) == .Map
+    assert cfg.supplied.contains("output")
+    assert cfg.supplied.contains("output.zmk.limit")
+    assert !cfg.supplied.contains("output.zmk.chord_timeout")
+    assert cfg.integer("output.zmk.limit")? == 0
+    assert cfg.integer("output.zmk.chord_timeout")? == 100
+    assert cfg.integer("learn.show_words")? == 2
+    assert cfg.supplied.contains("learn.show_words")
+    assert cfg.value("gen.file") == "~/.config/chordgen/chords.csv"
+    assert cfg.value("output.training.file") == "~/.config/chordgen/training.txt"
+    assert cfg.flag("drill.include_alts")?
+    assert cfg.integer("book.max_width")? == 80
+    assert cfg.value("theme") == "textual-dark"
+}
+
+test "supplied lists and translation maps replace all defaults" {
+    let view = config_view("output: {formats: [], qmk: {key_codes: {}}, kanata: {key_mapping: {a: b}}}")?
+    let cfg = view.consume("output", false)?
+    assert cfg.supplied.contains("output.formats")
+    assert cfg.list("output.formats").is_empty()
+    assert cfg.supplied.contains("output.qmk.key_codes")
+    assert cfg.maps.contains("output.qmk.key_codes")
+    let codes = cfg.maps.lookup("output.qmk.key_codes") ?? Map.new<str,str>()
+    assert codes.is_empty()
+    let mapping = cfg.maps.lookup("output.kanata.key_mapping") ?? Map.new<str,str>()
+    assert mapping.lookup("a") == .Some("b")
+    let other = config_view("output: {qmk: {key_codes: {X: KC_X}}}")?
+    let single = other.consume("output.qmk.key_codes", false)?
+    let replaced = single.maps.lookup("output.qmk.key_codes") ?? Map.new<str,str>()
+    assert replaced.len() == 1
+    assert replaced.lookup("X") == .Some("KC_X")
+}
+
+test "learn wins over train and generation consumes only gen" {
+    let text = "learn: {}\ntrain: {show_words: 1}\noutput: false\ndrill: []\ngen: {alts: {verb: {forms: []}}, key_replacement: {q: k}}"
+    let cfg = config_view(text)?.consume("learn", false)?
+    assert cfg.integer("learn.show_words")? == 10
+    assert !cfg.supplied.contains("learn.show_words")
+    let gen = settings(text)?
+    assert gen.lists.contains("alts.verb.forms")
+    assert gen.list("alts.verb.forms").is_empty()
+    assert gen.replacements.lookup("q") == .Some("k")
+    assert gen.values.lookup("file") == .Some("~/.config/chordgen/chords.csv")
+}
+
+test "consuming a field rejects malformed ancestors but skips unrelated fields" {
+    for text in ["output: []", "output: {qmk: false}", "output: {qmk: {file: []}}"] {
+        let view = config_view(text)?
+        let rejected = try {
+            let _ = view.consume("output.qmk.file", false)?
+            false
+        } catch { Invalid { .. } => true }
+        assert rejected
+        assert view.consume("gen.file", false)?.value("gen.file") == "~/.config/chordgen/chords.csv"
+    }
+}
+
+test "relative generation scope uses the same key for validation and retrieval" {
+    let cfg = config_view("gen: {file: words.csv}")?.consume("gen.file", true)?
+    assert cfg.value("file") == "words.csv"
+    assert cfg.supplied.contains("file")
+}
+
+test "empty YAML uses defaults and scalar or sequence roots fail" {
+    for text in ["", "---\n", "--- # defaults\n...\n"] {
+        assert config_view(text)?.consume("theme", false)?.value("theme") == "textual-dark"
+    }
+    for text in ["false", "[]", "null", "~", "''"] {
+        let rejected = try {
+            let _ = config_view(text)?
+            false
+        } catch { Invalid { .. } => true, _ => ? }
+        assert rejected
+    }
+}
+
+test "generation rejects malformed nested settings" {
+    for text in ["gen: false", "gen: {keyboard: []}", "gen: {alts: {verb: null}}"] {
+        let rejected = try {
+            let _ = settings(text)?
+            false
+        } catch { Invalid { .. } => true, _ => ? }
+        assert rejected
+    }
+}
+
+test "generation defaults omit the home-dependent file" {
+    let doc = yaml.parse(defaults_data())?
+    let .Some(root) = doc.root_id() else { fail Invalid { message: "Missing generation defaults" } }
+    assert !doc.get(root, "file").is_some()
+    assert doc.get(root, "keyboard").is_some()
 }

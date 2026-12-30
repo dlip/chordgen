@@ -8,7 +8,7 @@ It checks for duplicate sorted chords before writing any format.
 It neither runs the full checker nor regenerates alts or reapplies key replacements.
 The default order is QMK, ZMK, CharaChorder, Kanata, training.
 The list in `output.formats` controls execution order and can be empty.
-Each writer overwrites its configured files directly and expects existing parent directories.
+Each writer expects existing parent directories and replaces the configured contents of its output files.
 An error stops the sequence and leaves earlier writes in place.
 No command compiles firmware, inspects wiring or installs a keymap.
 
@@ -22,6 +22,27 @@ An empty shifted list disables shifted variants.
 Each string ends with a space.
 For category exactly `contraction`, prepend backspace to consume the preceding space and suppress the shifted variant.
 An ordinary apostrophe in a word like `o'clock` has no such effect.
+
+## Standalone output
+
+`chordgen-blood output` reads the selected config and CSV and emits all enabled [formats](#formats) with the same defaults, ordering and file contents as Python.
+It requires neither a progress file nor a local device or firmware installation.
+It leaves YAML, CSV, progress and disabled destinations untouched.
+An empty formats list produces no files.
+A sorted chord collision stops the command before any writer runs.
+
+For each format, a native binding description records the source row, slot, emitted text, shifted state, trigger keys and target-specific names.
+Build descriptions from the selected rows and configured translations before rendering that format.
+The selection and trigger resolution are available without opening destinations, including ZMK punctuation and the [Kanata source key rules](#kanata-source-keys).
+Trigger translation never changes the original macro text.
+Use the same names, whitespace, escaping and line endings as the Python writers for the same valid input.
+This includes both ZMK files, CharaChorder's JSON structure and omission of the incomplete training block.
+
+With `output: {formats: [kanata, training]}` and the single assigned `cat` example below, standard QWERTY writes four Kanata bindings followed by an empty training file.
+With an explicit map containing only `c`, the missing `t` fails before either file is opened for writing.
+Report the format and problematic key or destination on stderr and exit 1.
+A later failure leaves already completed files in place.
+Never invoke a compiler, flasher, remapper or Python process.
 
 ## Formats
 

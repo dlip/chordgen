@@ -89,10 +89,26 @@ Python's ordinary loader starts empty for missing files, JSON syntax errors, cau
 **Observed risk.** The next learn commit can overwrite an unreadable or unsupported history with this fresh state.
 Invalid text encoding or malformed nested data can still cause exceptions because ordinary loading performs little validation.
 Blood starts empty for a missing file and fails generation on unreadable or undecodable progress, unsupported versions or invalid word maps.
-Blood checks surviving available cards by `card.state` alone, accepting 1–3 as unsigned numbers or trimmed integer strings.
+Blood generation checks surviving available cards by `card.state` alone, accepting 1–3 as unsigned numbers or trimmed integer strings.
 A minimal `{"card":{"state":2}}` can therefore pass native reconciliation while Python needs the complete card.
-Blood treats a non-string mapping as missing, whereas a truthy non-string fails Python's ordinary fingerprint comparison.
+Blood generation treats a non-string mapping as missing, whereas a truthy non-string fails Python's ordinary fingerprint comparison.
 The [diagnostic loader](exports.md) reads original records for check and difficult without migrating them.
+
+### Native history readers
+
+Blood builds one ordered view of the [practice repertoire](#practice-repertoire) and saved entries for reports and practice.
+Each mapping retains exact spelling, lowercased lookup key, base, chord, slot, source frequency, record number and the existing fingerprint.
+Match progress by exact spelling before any case-insensitive text lookup.
+The view distinguishes current, legacy, changed, unavailable and invalid entries without modifying the source.
+A Review card for an alt confers no mastery on its base or siblings.
+For example, a matching Review card for `cat` with no card for `cats` gives one learned primary and zero learned alts.
+
+Read versions 2, 3 and 4, preserving the original data for diagnostics and using the [in-memory migration](#loading-and-migration) for scheduling.
+Validate card structure, state, dates, counters and sample containers for reports and practice separately from the lighter existing `gen` reconciliation.
+Missing progress means an empty history.
+Unreadable, malformed or unsupported history produces a diagnostic and cannot be overwritten by a fresh practice session.
+Keep unknown fields on accepted round trips.
+The native read-only path never binds a legacy identity, retires a stale card or resets daily counts on disk.
 
 ### Reconciliation and generation
 
@@ -338,6 +354,13 @@ These estimates include recognition and execution and cannot establish actual ch
 The report leaves the text, cursor, dictionary, config and progress files unchanged.
 
 ## Difficulty report
+
+`chordgen-blood difficult [--limit N]` uses the same raw config, full-width CSV checks and progress diagnostics as the Python report.
+It validates a positive limit before opening files and writes the report to stdout.
+An invalid limit, unreadable input or malformed card returns status 1.
+It prints the same identity totals, rankings, sample counts, leech labels and per-slot summaries in the order below, including explicit empty rankings.
+For example, a stale card with more lapses than every current card contributes only to the changed count.
+A malformed card is identified by its exact key while other valid cards remain visible.
 
 [Difficult](../commands/difficult.md) reads the original files without binding identities, creating directories or changing records.
 Missing progress is valid empty evidence.

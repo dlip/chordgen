@@ -34,8 +34,13 @@ If the progress rename fails, it restores the original CSV. If restoration
 also fails, the error names the recovery copy. A crash between renames can
 still interrupt the update.
 
-This port covers `gen` only. Use the Python CLI for `setup`, `output`, and
-other commands. See the [generation guide](../docs/commands/gen.md) for
+Run `chordgen-blood difficult --limit 10` for a read-only report of
+[lapses and recall times](../docs/commands/difficult.md). It uses the
+same dictionary and progress paths as generation.
+
+Run `./chordgen-blood output` to export the saved dictionary in the
+[configured formats](../docs/commands/output.md). It leaves progress alone.
+Use the Python CLI for `setup` and practice. See the [generation guide](../docs/commands/gen.md) for
 configuration and assignment behavior.
 
 ## Performance

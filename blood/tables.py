@@ -5,10 +5,55 @@ from pathlib import Path
 from typing import get_args
 
 from chordgen import alt_generator as alt
-from chordgen.config import GenOptions
+from chordgen.config import Config
 from chordgen.keyboards import directional, standard
 
-options = GenOptions()
+
+def sigma_context():
+    """Encode ranges of the three contexts Python uses for final sigma.
+
+    A following cased letter forces ordinary sigma. An ignorable character
+    only does so if a cased letter follows it. Store transitions to keep
+    the table small, with the context in the low two bits.
+    """
+    transitions = []
+    previous = None
+    for code in range(0x110000):
+        probe = "AΣ" + chr(code)
+        if probe.lower()[1] == "σ":
+            context = 1  # cased
+        elif (probe + "A").lower()[1] == "σ":
+            context = 2  # case-ignorable
+        else:
+            context = 0
+        if context != previous:
+            transitions.append(code * 4 + context)
+            previous = context
+    return transitions
+
+
+config = Config()
+options = config.gen
+# Exporters must use the same Unicode version as the Python reference,
+# including titlecase, multi-character expansions and uncased capitals.
+export_case = {
+    c: [c.upper(), c.title(), c.lower(), "S-" if c.isupper() else ""]
+    for c in map(chr, range(0x110000))
+    if c != c.upper() or c != c.lower() or c != c.title() or c.isupper()
+}
+
+
+def intervals(predicate):
+    """Sorted half-open ranges keep Unicode sets compact and searchable."""
+    edges = []
+    inside = False
+    for point in range(0x110000):
+        if predicate(chr(point)) != inside:
+            edges.append(point)
+            inside = not inside
+    return edges
+
+
 data = {
     "verb_overrides": alt._IRREGULAR_VERBS,
     "non_pluralizable": sorted(alt._NON_PLURALIZABLE),
@@ -31,6 +76,10 @@ data = {
     "switches": directional.FINGER_MAPPING,
     "directions": directional.DIRECTION_MAPPING,
     "defaults": options.model_dump(mode="json", exclude={"file"}),
+    "config_defaults": config.model_dump(mode="json"),
+    "export_case": export_case,
+    "export_alnum": intervals(str.isalnum),
+
 }
 output = Path(__file__).parent / "src" / "tables.blood"
 with output.open("w") as f:
@@ -38,3 +87,4 @@ with output.open("w") as f:
     for name, value in data.items():
         raw = json.dumps(value, separators=(",", ":"), ensure_ascii=False)
         f.write(f'priv fn {name}_data() -> str {{ r##"{raw}"## }}\n')
+    f.write(f"priv fn sigma_context() -> Vec<u64> {{ {sigma_context()} }}\n")

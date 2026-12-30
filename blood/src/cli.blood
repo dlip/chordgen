@@ -1,33 +1,138 @@
 namespace chordgen
 
-struct Args {
-    config: str
-    dry_run: bool = false
-    preserve: bool = false
-    yes: bool = false
+@derive(Copy)
+priv enum Handler { Gen, Difficult, Output }
+
+priv struct Command {
+    name: str
+    purpose: str
+    usage: str
+    destinations: str
+    max_positionals: u64 = 0
+    options: Vec<Flag>
+    handler: Handler
 }
 
-priv fn arguments(args: [str], folder: str) -> Args fails { Invalid } {
-    let flags = Args { config: "$folder/config.yaml" }
-    let command = false
+priv struct Flag {
+    name: str
+    alias: str = ""
+    description: str
+}
+
+priv fn commands() -> Vec<Command> {
+    [
+        Command {
+            name: "gen", purpose: "Generate chords and English alt forms",
+            usage: "gen [--dry-run] [--preserve-learned] [--yes|-y]",
+            destinations: "Dictionary: gen.file (default: ~/.config/chordgen/chords.csv)\nProgress: ~/.config/chordgen/progress.json",
+            options: [
+                Flag { name: "--dry-run", description: "Preview changes without saving (default: save)" },
+                Flag { name: "--preserve-learned", description: "Protect learned mappings (default: off)" },
+                Flag { name: "--yes", alias: "-y", description: "Accept learned changes (default: prompt)" }
+            ],
+            handler: .Gen
+        },
+        Command {
+            name: "difficult", purpose: "Report lapses and slow unassisted recalls",
+            usage: "difficult [--limit N]",
+            destinations: "Read gen.file and ~/.config/chordgen/progress.json. Write the report to stdout.",
+            options: [Flag { name: "--limit", description: "N  Maximum forms per ranking (default: 10)" }],
+            handler: .Difficult
+        },
+        Command {
+            name: "output", purpose: "Export firmware and training files from gen.file",
+            usage: "output",
+            destinations: "Defaults under ~/.config/chordgen/ in output.formats order:\nqmk_chords.def, zmk_macros.dtsi, zmk_chords.dtsi, charachorder_chords.json, kanata_chords.kbd, training.txt",
+            options: [], handler: .Output
+        }
+    ]
+}
+
+priv struct Args {
+    command: Option<u64> = .None
+    config: str = "~/.config/chordgen/config.yaml"
+    help: bool = false
+    flags: Set<str>
+    limit: u64 = 10
+    positional: Vec<str> = []
+}
+
+priv fn usage(registry: [Command], selected: Option<u64>) -> str {
+    let text = "Usage: chordgen-blood [-c PATH] "
+    if selected is .Some(index) {
+        let cmd = registry[index]
+        text.push("${cmd.usage}\n\n${cmd.purpose}\n")
+        for opt in cmd.options {
+            text.push("  ${opt.name}")
+            if !opt.alias.is_empty() { text.push(", ${opt.alias}") }
+            text.push("  ${opt.description}\n")
+        }
+        text.push("\n${cmd.destinations}\n")
+    } else {
+        text.push("COMMAND [ARGS...]\n\nCommands:\n")
+        for cmd in registry { text.push("  ${cmd.name}  ${cmd.purpose}\n") }
+    }
+    text.push("\n  -c, --config PATH  Read settings (default: ~/.config/chordgen/config.yaml)\n  -h, --help  Show help\n")
+    text
+}
+
+priv fn arguments(args: [str], registry: [Command]) -> Args fails { Invalid } {
+    let parsed = Args { help: args.is_empty(), flags: Set.new<str>() }
+    // Resolve flags against the selected handler even when they precede it.
+    let pending = Vec.new<str>()
+    let positional = false
     let i = 0u64
     while i < args.len() {
-        match args[i] {
-            "gen" if !command => { command = true },
-            "--config" | "-c" => {
-                i += 1
-                if i == args.len() { fail Invalid { message: "Missing config path" } }
-                flags.config = args[i].clone()
-            },
-            "--dry-run" => { flags.dry_run = true },
-            "--preserve-learned" => { flags.preserve = true },
-            "--yes" | "-y" => { flags.yes = true },
-            _ => { fail Invalid { message: "Unexpected argument ${args[i]}" } },
+        let arg = args[i]
+        if positional {
+            parsed.positional.push(arg.clone())
+        } else if arg == "--" {
+            positional = true
+        } else if arg == "-h" || arg == "--help" {
+            parsed.help = true
+        } else if arg == "-c" || arg == "--config" {
+            i += 1
+            if i == args.len() || args[i].is_empty() || args[i].starts_with("-") {
+                fail Invalid { message: "Missing config path" }
+            }
+            parsed.config = args[i].clone()
+        } else if arg == "--limit" {
+            i += 1
+            if i == args.len() { fail Invalid { message: "Missing --limit value" } }
+            parsed.limit = std.num.parse_u64(args[i]) ?? 0
+            if parsed.limit == 0 { fail Invalid { message: "--limit must be a positive integer" } }
+            pending.push(arg.clone())
+        } else if arg.starts_with("-") {
+            pending.push(arg.clone())
+        } else if parsed.command.is_some() {
+            parsed.positional.push(arg.clone())
+        } else {
+            for j in 0..registry.len() {
+                if registry[j].name == arg { parsed.command = .Some(j) }
+            }
+            if !parsed.command.is_some() { fail Invalid { message: "Unknown command $arg" } }
         }
         i += 1
     }
-    if !command { fail Invalid { message: "Expected gen command" } }
-    flags
+    let .Some(index) = parsed.command else {
+        if parsed.help && pending.is_empty() && parsed.positional.is_empty() { return parsed }
+        fail Invalid { message: "Expected a command" }
+    }
+    let cmd = registry[index]
+    for arg in pending {
+        let found = false
+        for opt in cmd.options {
+            if arg == opt.name || arg == opt.alias {
+                let _ = parsed.flags.insert(opt.name.clone())
+                found = true
+            }
+        }
+        if !found { fail Invalid { message: "Unexpected option $arg for ${cmd.name}" } }
+    }
+    if parsed.positional.len() > cmd.max_positionals {
+        fail Invalid { message: "Unexpected argument ${parsed.positional[cmd.max_positionals]}" }
+    }
+    parsed
 }
 
 priv fn expand(path: str, home: str) -> str {
@@ -57,16 +162,28 @@ priv fn diff(old: [Entry], new: [Entry]) -> str {
 
 priv fn run_cli() needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock }
     fails { Invalid, std.sys.IoError, std.Malformed, csv.Error, yaml.Error, std.json.Bad } {
-    let args = std.os.args()
-    if args.is_empty() || args.contains("--help") || args.contains("-h") {
-        std.sys.Stdio.write_out("Usage: chordgen-blood [-c CONFIG] gen [--dry-run] [--preserve-learned] [--yes|-y]\n")?
+    let registry = commands()
+    let args = arguments(std.os.args(), registry)?
+    if args.help {
+        std.sys.Stdio.write_out(usage(registry, args.command))?
         return
     }
     let .Some(home) = std.sys.Env.var("HOME") else { fail Invalid { message: "HOME is not set" } }
+    if home.is_empty() { fail Invalid { message: "HOME is not set" } }
+    let .Some(index) = args.command else { fail Invalid { message: "Expected a command" } }
+    match registry[index].handler {
+        .Gen => generate_command(args, home)?,
+        .Output => output_command(args.config, home)?,
+        .Difficult => difficult_command(args, home)?,
+    }
+}
+
+priv fn generate_command(args: Args, home: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock }
+    fails { Invalid, std.sys.IoError, std.Malformed, csv.Error, yaml.Error, std.json.Bad } {
     let folder = "$home/.config/chordgen"
-    let flags = arguments(args, folder)?
-    let cfg = settings(std.sys.Fs.read_text(expand(flags.config, home))?)?
-    let file = std.sys.Fs.resolve(expand(cfg.values.lookup("file") ?? "$folder/chords.csv", home))?
+    let preserve_learned = args.flags.contains("--preserve-learned")
+    let cfg = settings(std.sys.Fs.read_text(expand(args.config, home))?)?
+    let file = std.sys.Fs.resolve(expand(cfg.value("file"), home))?
     let board = layout(cfg)?
     let original = std.sys.Fs.read(file)?
     let data = read_csv(original)?
@@ -77,25 +194,25 @@ priv fn run_cli() needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock 
     let before = repertoire(prior, board)
     let learned = reconcile(mut state, before)?
     let preserve = Set.new<str>()
-    if flags.preserve {
+    if preserve_learned {
         for word in learned {
             if before.lookup(word) is .Some(mapping) { let _ = preserve.insert(std.text.lower(mapping.base)) }
         }
     }
     let log = apply_generation(cfg, board, preserve, mut data.entries)?
     let after = repertoire(data.entries, board)
-    let changed = finish_progress(mut state, before, after, learned, flags.preserve)?
+    let changed = finish_progress(mut state, before, after, learned, preserve_learned)?
     std.sys.Stdio.write_out(log)?
     std.sys.Stdio.write_out(diff(prior, data.entries))?
     if !changed.is_empty() {
         let list = std.text.join(changed, ", ")
         std.sys.Stdio.write_out("Learned mappings changing: $list\n")?
     }
-    if flags.dry_run {
+    if args.flags.contains("--dry-run") {
         std.sys.Stdio.write_out("Dry run: no files written.\n")?
         return
     }
-    if !changed.is_empty() && !flags.yes {
+    if !changed.is_empty() && !args.flags.contains("--yes") {
         std.sys.Stdio.write_out("Replace these learned mappings and relearn them? [y/N] ")?
         let buf = std.bytes.Bytes.new()
         let _ = std.sys.Stdio.read_in(mut buf)?
