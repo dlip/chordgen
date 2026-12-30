@@ -50,9 +50,50 @@ branch, upstream, index, unstaged changes and untracked files. Preserve other wo
   shell session. Never commit the lock. If the lock cannot serialize all
   writers, stop and arrange one integration host. Only the overseer can
   retire verified, clean, exclusively managed feature worktrees and their
-  temporary local branches. Retain remote refs unless the user separately
-  authorizes their exact deletion. No setup or archive hooks are configured
-  by this policy. Respect existing required hooks and stop on failures.
+  temporary local branches. After verified delivery, [retire the shipped
+  branches](#retire-shipped-branches) by default unless the user asks to
+  keep them. Preserve all other refs. No setup or archive hooks are
+  configured by this policy. Respect existing required hooks and stop on failures.
+
+### Retire shipped branches
+
+Cleanup is a separate step after verified integration. It needs no further
+confirmation for these exact, workflow-owned branches.
+
+- The [overseer](../overseer/SKILL.md#cleanup-after-verified-delivery)
+  retires the recorded local and remote `p0/<slug>` through `p3/<slug>`
+  design branch at the approved design commit. Use only the published
+  name from the handoff. Keep the implementation and design trailers in
+  target history so dependent designs can still verify delivery.
+- For a shipped baseline the shipping coordinator retires `wip/baseline`
+  at its verified delivery commit, including an identical published copy
+  if present. Return a clean baseline authoring checkout to the target
+  before deleting its former branch. Never remove the controlling worktree.
+
+Hold the shared lock through the checks, deletion and verification.
+Fetch `origin` and require the recorded tip and delivery to be ancestors
+of the verified integration in `origin/dlip/blood`. Check the exact local
+and remote tips independently. Stop on drift, an active checkout, writer,
+open review, unresolved dependency on the ref or uncertain ownership.
+Protect `main`, `dlip/blood`, every other draft and all protected branches.
+Never sweep merged branches.
+
+For an existing remote branch set `ref` to its full `refs/heads/...` name
+and `expected` to the recorded full ID. Delete only that ref with
+`git push --no-follow-tags --force-with-lease="${ref}:${expected}" origin ":${ref}"`.
+Verify absence with a successful `git ls-remote --heads origin "$ref"`.
+Use `git branch -d` for the matching integrated local branch and check
+its absence. If the checked-out branch is behind, use the verified target
+as the merge check for this deletion only, with `branch` set to the short name.
+
+```sh
+git -c "branch.${branch}.remote=origin" \
+    -c "branch.${branch}.merge=refs/heads/dlip/blood" branch -d -- "$branch"
+```
+
+Never force a local deletion. An already absent copy needs
+no action. If a check fails, keep the remaining refs and report pending
+cleanup separately. Retry only unverified steps.
 
 ## Route the work
 
@@ -186,8 +227,8 @@ reports never trigger this procedure or the retrospective.
    source, dirty unrelated work that cannot be isolated, unclear ownership,
    conflicts, protected actions or failed required checks. If the exact
    intended delivery is already verified remotely and no task edits remain,
-   report it immediately. Never make an empty commit or repeat the checklist
-   for an unchanged retry.
+   skip publication and resume only pending cleanup. Never make an empty
+   commit or repeat the checklist for an unchanged retry.
 2. Follow the [repository shipit checklist](../../../AGENTS.md#conventions)
    through the commit step, including schema, version-matched changelog,
    user docs and tests. Its push step is step 3 below.
@@ -202,14 +243,16 @@ reports never trigger this procedure or the retrospective.
    the latest target and includes only the reviewed work. On drift, stop,
    reconcile with the owner and repeat affected checks before retrying.
    Push only `git push --no-follow-tags origin HEAD:refs/heads/dlip/blood`.
-   Never force, merge into a base, open a PR, publish other refs or delete
-   anything as part of ship.
+   Never force, merge into a base, open a PR or include other refs or
+   deletions in the delivery push.
 4. Compare the full commit ID with
    `git ls-remote --heads origin refs/heads/dlip/blood`. Verify ambiguous
    pushes before retrying. If the intended result is already present, report
    it without another commit, duplicate entries, push or retrospective.
    Report the verified commit, branch, working tree, checks run or reused,
-   risks and blockers. Stop there.
+   risks and blockers. For a feature, hand the verified result to the
+   overseer for cleanup. For a baseline, [retire the shipped branch](#retire-shipped-branches).
+   Ordinary branch shipments stop after verification.
 
 ### Retrospective during ship
 
