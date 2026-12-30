@@ -18,6 +18,9 @@ blood build --release -o chordgen-blood
 
 The first command after the build previews changes without writing files.
 The second updates the CSV while keeping learned chords and their alt slots.
+If another row would take over a learned form or its mapping would change,
+protection rejects the entire proposal without writing, even with
+`--dry-run` or `--yes`. Resolve the reported CSV entries and retry.
 Plain `gen` asks before replacing learned mappings. Use `--yes` or `-y` to
 accept those changes automatically.
 

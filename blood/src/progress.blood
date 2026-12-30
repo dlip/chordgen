@@ -1,6 +1,6 @@
 namespace chordgen
 
-struct Mapping { base: str, hash: str }
+struct Mapping { base: str, hash: str, record: u64, chord: str, slot: u64 }
 struct Progress {
     root: Map<str,std.json.Value>
     cards: Map<str,Map<str,std.json.Value>>
@@ -16,14 +16,14 @@ priv fn quoted_array(items: [str]) -> str {
 }
 
 // Match json.dumps(..., ensure_ascii=False), including spaces in arrays.
-priv fn add_mapping(mut result: Map<str,Mapping>, mut seen: Set<str>, row: Entry, word: str, slot: u64, suffix: str) {
+priv fn add_mapping(mut result: Map<str,Mapping>, mut seen: Set<str>, row: Entry, record: u64, word: str, slot: u64, suffix: str) {
     // Deduplicate case-insensitively, but FSRS keys retain the original spelling.
     if word.is_empty() || !seen.insert(std.text.lower(word)) { return }
     let chord = characters(row.chord)
     chord.sort()
     let payload = "[${std.json.encode(word)}, ${std.json.encode(row.word)}, ${quoted_array(chord)}, $slot, $suffix]"
     let hash = std.enc.hex_32(std.crypto.sha256(payload))
-    result.insert(word.clone(), Mapping { base: row.lower.clone(), hash })
+    result.insert(word.clone(), Mapping { base: row.word.clone(), hash, record, chord: row.chord.clone(), slot })
 }
 
 priv fn repertoire(entries: [Entry], board: Layout) -> Map<str,Mapping> {
@@ -34,14 +34,16 @@ priv fn repertoire(entries: [Entry], board: Layout) -> Map<str,Mapping> {
     let result = Map.new<str,Mapping>()
     let seen = Set.new<str>()
     // Primary mappings take precedence over every alt, regardless of CSV order.
-    for row in entries {
+    for index in 0..entries.len() {
+        let row = entries[index]
         if row.category != "contraction" && !row.chord.is_empty() {
-            add_mapping(mut result, mut seen, row, row.word, 0, suffix)
+            add_mapping(mut result, mut seen, row, index+1, row.word, 0, suffix)
         }
     }
-    for row in entries {
+    for index in 0..entries.len() {
+        let row = entries[index]
         if row.category == "contraction" || row.chord.is_empty() { continue }
-        for i in 0..3 { add_mapping(mut result, mut seen, row, row.alts[i].trim(), i+1, suffix) }
+        for i in 0..3 { add_mapping(mut result, mut seen, row, index+1, row.alts[i].trim(), i+1, suffix) }
     }
     result
 }
@@ -119,8 +121,34 @@ priv fn save_text(mut state: Progress) -> str fails { std.json.Bad } {
     std.json.format_pretty_with(std.json.encode(state.root), escape_non_ascii: true)?
 }
 
+priv fn describe_mapping(mapping: Mapping) -> str {
+    let slot = if mapping.slot == 0 { "primary" } else { "alt${mapping.slot}" }
+    "record ${mapping.record}  ${mapping.base}  ${mapping.chord}  $slot"
+}
+
+priv fn protection_error(changes: [str], before: Map<str,Mapping>, after: Map<str,Mapping>) -> str {
+    // Only diagnostics may follow a case-insensitive match to a different spelling.
+    let winners = Map.new<str,str>()
+    for name in after.keys_view() { winners.insert(std.text.lower(name), name.clone()) }
+    let lines = Vec.new<str>()
+    for word in changes {
+        let .Some(prior) = before.lookup(word) else { continue }
+        lines.push("Cannot preserve learned mapping '$word'")
+        lines.push("  Current   ${describe_mapping(prior)}")
+        let name = winners.lookup(std.text.lower(word)) ?? word
+        if after.lookup(name) is .Some(current) {
+            let spelling = if name == word { "" } else { "  '$name'" }
+            lines.push("  Proposed  ${describe_mapping(current)}$spelling")
+        } else {
+            lines.push("  Proposed  mapping is missing")
+        }
+    }
+    lines.push("No files changed. Resolve the conflicting entries and retry.")
+    std.text.join(lines, "\n")
+}
+
 priv fn finish_progress(mut state: Progress, before: Map<str,Mapping>, after: Map<str,Mapping>,
-                        learned: [str]) -> Vec<str> needs { std.sys.Stdio } fails { Invalid } {
+                        learned: [str], preserve: bool) -> Vec<str> needs { std.sys.Stdio } fails { Invalid } {
     let changes = Vec.new<str>()
     for word in learned {
         let .Some(prior) = before.lookup(word) else { continue }
@@ -130,6 +158,9 @@ priv fn finish_progress(mut state: Progress, before: Map<str,Mapping>, after: Ma
         changes.push(word.clone())
     }
     changes.sort()
+    if preserve && !changes.is_empty() {
+        fail Invalid { message: protection_error(changes, before, after) }
+    }
     let _ = reconcile(mut state, after)?
     for word in before.keys_view() {
         if after.contains(word) { continue }

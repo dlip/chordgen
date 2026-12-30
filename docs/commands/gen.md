@@ -15,12 +15,16 @@ the base chord and all three slots for this run, even with alt overwrite
 enabled. Frequency and manual pins stay unchanged. Ignoring a protected
 base stops generation before any writes.
 
-!!! warning "Check for changes to learned alts"
-    Run `chordgen gen --preserve-learned --dry-run` first. In both CLIs,
-    an [earlier row can take ownership of a learned alt](../design/interfaces.md#competing-alt-owners)
-    even when the original base keeps its slots. If the preview lists
-    learned changes you want to avoid, resolve the conflicting rows before
-    saving. Using `--yes` skips confirmation.
+!!! warning "Resolving a learned mapping conflict"
+    Preview with `chordgen gen --preserve-learned --dry-run`. Both CLIs
+    reject the whole proposal if any current Review card would change
+    mapping or lose its exact spelling. Even with `--yes` or `-y`, neither
+    CLI prompts or writes files on a conflict.
+
+    Compare the reported CSV records (counting from 1 after the header).
+    For example, if `dog` would [take over the learned alt](../design/interfaces.md#competing-alt-owners)
+    `cats` from `cat`, clear the conflicting `cats` slot on `dog`.
+    Preview again, then omit `--dry-run` to save.
 
 Progress now identifies the physical chord, actual keyboard layout, and alt
 slot. Legacy cards have no original mapping identity: they are bound once to

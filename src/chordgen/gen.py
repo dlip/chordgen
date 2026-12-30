@@ -10,6 +10,7 @@ from chordgen.config import GenOptions
 from chordgen.scorer import Scorer
 from chordgen.chord import (
     CSV_FIELDS,
+    PracticeMapping,
     build_repertoire,
     is_pinned,
     load_file,
@@ -81,6 +82,29 @@ class GenerationResult:
     progress: ProgressFile | None
 
 
+def _protection_error(
+    changes: list[str],
+    before: dict[str, PracticeMapping],
+    after: dict[str, PracticeMapping],
+) -> str:
+    def describe(mapping: PracticeMapping) -> str:
+        slot = f"alt{mapping.slot}" if mapping.slot else "primary"
+        return f"record {mapping.record}  {mapping.base}  {mapping.chord}  {slot}"
+
+    lines = []
+    for word in changes:
+        lines.append(f"Cannot preserve learned mapping '{word}'")
+        lines.append(f"  Current   {describe(before[word.lower()])}")
+        proposed = after.get(word.lower())
+        if proposed is None:
+            lines.append("  Proposed  mapping is missing")
+        else:
+            spelling = f"  '{proposed.word}'" if proposed.word != word else ""
+            lines.append(f"  Proposed  {describe(proposed)}{spelling}")
+    lines.append("No files changed. Resolve the conflicting entries and retry.")
+    return "\n".join(lines)
+
+
 def generate(
     options: GenOptions,
     *,
@@ -146,6 +170,9 @@ def generate(
     after_map = build_repertoire(chords)
     after = mapping_fingerprints(after_map, kind, layout)
     learned_changes = sorted(word for word in learned if before.get(word) != after.get(word))
+    if preserve_learned and learned_changes:
+        raise ValueError(_protection_error(learned_changes, before_map, after_map))
+
     changes = []
     for row in chords:
         old = originals.get(row["word"].lower(), {})

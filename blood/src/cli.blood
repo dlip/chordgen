@@ -79,12 +79,12 @@ priv fn run_cli() needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock 
     let preserve = Set.new<str>()
     if flags.preserve {
         for word in learned {
-            if before.lookup(word) is .Some(mapping) { let _ = preserve.insert(mapping.base.clone()) }
+            if before.lookup(word) is .Some(mapping) { let _ = preserve.insert(std.text.lower(mapping.base)) }
         }
     }
     let log = apply_generation(cfg, board, preserve, mut data.entries)?
     let after = repertoire(data.entries, board)
-    let changed = finish_progress(mut state, before, after, learned)?
+    let changed = finish_progress(mut state, before, after, learned, flags.preserve)?
     std.sys.Stdio.write_out(log)?
     std.sys.Stdio.write_out(diff(prior, data.entries))?
     if !changed.is_empty() {

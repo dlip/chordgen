@@ -1,4 +1,5 @@
-from dataclasses import dataclass
+from collections.abc import Iterator
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NotRequired, TypedDict
 import csv
@@ -71,6 +72,14 @@ def load_file(file: Path) -> list[Chord]:
         return chords
 
 
+def _active_alts(row: Chord) -> Iterator[tuple[str, int]]:
+    if row.get("chord"):
+        for slot in (1, 2, 3):
+            alt = (row.get(f"alt{slot}") or "").strip()
+            if alt and alt != row["word"]:
+                yield alt, slot
+
+
 def build_alt_index(chords: list[Chord]) -> dict[str, tuple[str, int, str]]:
     """Map every non-empty alt form to ``(base_word, slot, chord)``.
 
@@ -80,14 +89,8 @@ def build_alt_index(chords: list[Chord]) -> dict[str, tuple[str, int, str]]:
     """
     out: dict[str, tuple[str, int, str]] = {}
     for c in chords:
-        chord = c.get("chord") or ""
-        if not chord:
-            continue
-        for slot in (1, 2, 3):
-            alt = (c.get(f"alt{slot}") or "").strip()
-            if not alt or alt == c["word"]:
-                continue
-            out.setdefault(alt, (c["word"], slot, chord))
+        for alt, slot in _active_alts(c):
+            out.setdefault(alt, (c["word"], slot, c["chord"]))
     return out
 
 
@@ -98,6 +101,7 @@ class PracticeMapping:
     chord: str
     slot: int = 0
     frequency: str = ""
+    record: int = field(default=0, compare=False)
 
     @property
     def hint(self) -> str:
@@ -116,19 +120,20 @@ def build_repertoire(chords: list[Chord]) -> dict[str, PracticeMapping]:
     """
     rows: dict[str, Chord] = {}
     out: dict[str, PracticeMapping] = {}
-    standalone = [c for c in chords if c.get("category") != "contraction"]
-    for c in standalone:
+    standalone = [(i, c) for i, c in enumerate(chords, 1) if c.get("category") != "contraction"]
+    for record, c in standalone:
         word = c["word"]
         rows.setdefault(word.lower(), c)
         if c.get("chord"):
             out.setdefault(word.lower(), PracticeMapping(
-                word, word, c["chord"], frequency=c.get("frequency", ""),
+                word, word, c["chord"], frequency=c.get("frequency", ""), record=record,
             ))
-    for word, (base, slot, chord) in build_alt_index(standalone).items():
-        row = rows.get(word.lower(), {})
-        out.setdefault(word.lower(), PracticeMapping(
-            word, base, chord, slot, row.get("frequency", ""),
-        ))
+    for record, owner in standalone:
+        for word, slot in _active_alts(owner):
+            row = rows.get(word.lower(), {})
+            out.setdefault(word.lower(), PracticeMapping(
+                word, owner["word"], owner["chord"], slot, row.get("frequency", ""), record,
+            ))
     return out
 
 
