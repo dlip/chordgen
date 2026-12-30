@@ -16,11 +16,26 @@ A limitation records what a user can encounter without prescribing that future v
 | --- | --- | --- |
 | Choose a layout, file and outputs | [Command and file boundaries](interfaces.md) | [Configuration](../configuration.md), [generated schema and defaults](../schema.md), [CSV contract](../concepts/chords-csv.md) |
 | Seed, edit and extend a dictionary | [Vocabulary and inflection](vocabulary.md) | [Setup](../commands/setup.md), [add](../commands/add.md) |
-| Preview, protect learned families and accept assignments | [Generation](generation.md), [saving a generation](interfaces.md#preview-and-acceptance) | [Gen](../commands/gen.md), [standalone CLI](https://github.com/dlip/chordgen/blob/7dc193d09bddf1f7d2f30aab2eca5c1b5e4004d8/blood/README.md) |
+| Preview, protect learned families and accept assignments | [Generation](generation.md), [saving a generation](interfaces.md#preview-and-acceptance) | [Gen](../commands/gen.md), [standalone CLI](runtime.md#native-installation) |
 | Check mappings and prepare files for installation | [Checks and exports](exports.md) | [Check](../commands/check.md), [output](../commands/output.md) |
 | Schedule reviews and try a text | [Practice and progress](practice.md) | [Learn](../commands/learn.md), [drill](../commands/drill.md), [book](../commands/book.md) |
 | Decide what to practise next | [Practice and progress](practice.md) | [Analyze](../commands/analyze.md), [difficult](../commands/difficult.md) |
 | Build, verify or distribute | [Runtime and distribution](runtime.md) | [Development](../development.md), [changelog](../changelog.md) |
+
+## Standalone Blood workflows
+
+One [Blood executable](runtime.md#native-installation) runs all ten end-user commands without Python or external helper commands.
+The same files work with the Python CLI, which remains the reference implementation and provides developer tooling such as `schema`.
+Use `chordgen-blood` in place of `chordgen` in the journeys below.
+
+| Workflow | Standalone entry points | Contract |
+| --- | --- | --- |
+| Create or extend the dictionary | `setup`, `add` | [Sources, manual edits and inflection](vocabulary.md) |
+| Assign and preserve mappings | `gen` | [Generation](generation.md) and [acceptance](interfaces.md#preview-and-acceptance) |
+| Verify and export | `check`, `output` | [Diagnostics and all five formats](exports.md) |
+| Schedule reviews and measure recall | `learn`, `learn --recall` | [Learning](practice.md#learning-queue) |
+| Practise speed and prose | `drill`, `book` | [Drills](practice.md#speed-drills) and [text practice](practice.md#text-practice) |
+| Evaluate progress | `analyze`, `difficult` | [Coverage](practice.md#text-analysis) and [difficulty](practice.md#difficulty-report) |
 
 ## First run and subsequent edits
 

@@ -1,9 +1,9 @@
 # Practice and progress
 
 [Learn](../commands/learn.md) schedules individual forms, [drill](../commands/drill.md) times a pool and [book](../commands/book.md) follows a passage.
-All three Python apps consume the configured dictionary and the same home-relative learning history.
+Both implementations consume the configured dictionary and the same home-relative learning history for all three apps.
 Only learn grades answers.
-The standalone Blood generator shares mapping identity and reconciles history during [preview and acceptance](interfaces.md#preview-and-acceptance).
+The generators share practice mapping identity and reconcile history during [preview and acceptance](interfaces.md#preview-and-acceptance).
 
 ## Practice repertoire
 
@@ -307,11 +307,12 @@ Quitting with a partially typed word leaves that attempt unrecorded.
 Drill writes scores only on a qualifying finish.
 Book writes the cursor on advancement to another word, navigation, restart and normal quit.
 Neither drill nor book updates FSRS, daily counters or learning speed histories.
-All three apps write changed themes to the selected YAML through the [configuration callback](interfaces.md#configuration-lifecycle).
-Missing scores or book state, OS read errors, JSON syntax errors and non-object roots give empty histories in memory.
+All three apps persist changed themes to the [selected YAML](interfaces.md#configuration-lifecycle).
+Python treats missing scores or book state, OS read errors, JSON syntax errors and non-object roots as empty histories in memory.
 Python creates parent directories and directly replaces JSON contents with two-space indented `json.dumps` output using default ASCII escaping and no final newline.
 These writes have no locking, rollback or background retry, so concurrent sessions can overwrite one another.
-Blood generation alone uses its own pretty JSON writer with non-ASCII escaping and the [staged save procedure](interfaces.md#save-failures).
+Blood uses compatible JSON field names and types for all three files, preserving unrelated entries and writing only on the relevant save event.
+Blood generation retains its own pretty JSON writer with non-ASCII escaping and the [staged save procedure](interfaces.md#save-failures).
 
 ## Text analysis
 

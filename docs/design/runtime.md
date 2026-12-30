@@ -39,9 +39,36 @@ The executable enters `chordgen.main` and depends on the local library, CSV and 
 The library uses regex.
 `blood/package.lock` pins external packages.
 From `blood/`, run `blood pkg fetch` and `blood build --release -o chordgen-blood`.
-The resulting generation executable runs without Python or downloaded language corpora.
+The resulting `chordgen-blood` binary is the only application file required at runtime.
+The release includes compiled English policy and lexical data, settings, scheduler, translations, document readers, terminal resources and themes.
+It runs with an empty executable search path and no Python installation, downloaded language corpus, source checkout or separate helper commands.
+The native package manifests and lock cover the in-process dependencies needed to build it.
+Ordinary operating system services, platform libraries, terminal and system certificate trust remain available.
+Only an uncached vocabulary download requires network access.
+Runtime-created dictionaries, configuration, caches, practice history and exports belong to the user and stay outside the installation.
+The executable keeps its own name alongside the Python entry point.
+Installation and upgrades never replace the Python command or initialize or reset a user's data.
 Keep the [binary notice](https://github.com/dlip/chordgen/blob/7dc193d09bddf1f7d2f30aab2eca5c1b5e4004d8/blood/NOTICE) and the library's `pattern-en/NOTICE` with their respective distributions.
 The repository also includes a top-level `LICENSE`.
+
+### Standalone compatibility
+
+The release build on the existing Linux x86-64 CI target exercises all ten commands from a separate working directory with only the executable on hand.
+The distribution contains the binary and applicable notices, with provenance for embedded data and any additional native libraries.
+Build and comparison tools can use Python, including the developer-only schema command.
+The existing Python package and publication workflow remain available independently.
+
+A clean-home run uses a synthetic cached vocabulary, previews and accepts assignments, adds a word, checks the result and writes all five formats.
+A second run opens existing Python data and exercises generation, editing, checking and export on a directional keyboard with matching export settings.
+Use identical copied inputs for each implementation and compare CSV cells, export bytes, report values, documented exit statuses and exact identities.
+Check native preservation of extra columns separately from Python's lossy add rewrite.
+Exercise a rejected learned-owner change, a declined write, malformed input and an unwritable destination.
+Verify that a rejected generation or a read-only command leaves every input and destination untouched.
+Run both practice directions with fixed UTC times and terminal input, including an interrupted session, a graduated alt, an unassisted recall, a drill record and an EPUB resume.
+Opening a native save in Python and a Python save in Blood preserves scheduling state, learned identity, scores and cursors.
+Compare terminal events and visible state independently of escape sequences.
+The native comparison suite requires an actual release build and treats a skipped native run as missing evidence.
+A cold-cache download is checked separately from the reproducible offline journey.
 
 ## Verification and release
 
