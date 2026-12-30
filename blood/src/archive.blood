@@ -1,0 +1,95 @@
+namespace chordgen
+
+// Keep the decoded members in memory. Even unused parts must pass CRC and
+// size checks, and consumers only get exact name lookup, never filesystem IO.
+struct Members {
+    index: Map<str,u64>
+    contents: Vec<Vec<u8>>
+}
+
+priv fn safe_path(path: str) -> bool {
+    if path.is_empty() || path.starts_with("/") { return false }
+    let bytes: [u8] = path
+    let start = 0u64
+    for i in 0..bytes.len {
+        if bytes[i] == '\\' || bytes[i] == ':' { return false }
+        if bytes[i] == '/' {
+            if i == start || std.bytes.eq(bytes[start..i], b"..") { return false }
+            start = i + 1
+        }
+    }
+    !std.bytes.eq(bytes[start..], b"..")
+}
+
+priv fn archive_members(data: [u8]) -> Members fails { Invalid } {
+    // Large Excel sheets can exceed zip's default 64 MiB per entry.
+    let limits = zip.Options {
+        max_entries: 4096, max_archive_bytes: 134_217_728,
+        max_entry_bytes: 201_326_592, max_inflate_bytes: 201_326_592,
+        max_inflated_bytes: 268_435_456
+    }
+    try {
+        let archive = zip.Archive.from_bytes_with(data, limits)?
+        let members = Members { index: Map.new<str,u64>(), contents: [] }
+        for entry in archive.entries() {
+            if !safe_path(entry.path) { fail Invalid { message: "Unsafe ZIP member path" } }
+            let content = archive.bytes(entry.path, limits)?
+            if entry.path.ends_with("/") { continue }
+            members.index.insert(entry.path.clone(), members.contents.len())
+            members.contents.push(move content)
+        }
+        members
+    } catch {
+        _ => { fail Invalid { message: "Invalid, oversized or unsupported ZIP archive" } }
+    }
+}
+
+fn Members.member(members: Members, name: str) -> [u8] fails { Invalid } {
+    let .Some(i) = members.index.lookup(name) else { fail Invalid { message: "Missing ZIP member $name" } }
+    members.contents[i].view_of()
+}
+
+priv fn subtlex_member(data: [u8]) -> Vec<u8> fails { Invalid } {
+    let members = archive_members(data)?
+    if members.contents.len() != 1 { fail Invalid { message: "Expected one SUBTLEX archive member" } }
+    members.contents.pop() ?? []
+}
+
+test "Check CRC and encryption and restrict only outer archives to one member" {
+    let archive = zip.Archive.new()
+    archive.put("a", b"word", .Stored)?
+    let raw = archive.to_bytes()
+    assert std.bytes.eq(subtlex_member(raw)?, b"word")
+    raw[31] = 0
+    assert (try subtlex_member(raw)).err().is_some()
+    let encrypted = archive.to_bytes()
+    encrypted[6] = 1
+    encrypted[43] = 1
+    assert (try subtlex_member(encrypted)).err().is_some()
+    archive.put("xl/", b"", .Stored)?
+    assert std.bytes.eq(subtlex_member(archive.to_bytes())?, b"word")
+    archive.put("xl/b", b"sheet", .Deflated)?
+    let both = archive.to_bytes()
+    assert (try subtlex_member(both)).err().is_some()
+    let parts = archive_members(both)?
+    assert std.bytes.eq(parts.member("xl/b")?, b"sheet")
+}
+
+test "Refuse ZIP traversal and absolute paths" {
+    for name in ["../escape", "a/..", "a/../b", "a\\..\\b", "/tmp/a", "C:/a"] {
+        let archive = zip.Archive.new()
+        archive.put(name, b"bad", .Stored)?
+        assert (try subtlex_member(archive.to_bytes())).err().is_some()
+    }
+}
+
+test "Reject duplicate ZIP names before looking up contents" {
+    let archive = zip.Archive.new()
+    archive.put("a", b"x", .Stored)?
+    archive.put("b", b"y", .Stored)?
+    let raw = archive.to_bytes()
+    // Two 32-byte local records followed by two 47-byte directory records.
+    raw[32 + 30] = 'a'
+    raw[64 + 47 + 46] = 'a'
+    assert (try archive_members(raw)).err().is_some()
+}

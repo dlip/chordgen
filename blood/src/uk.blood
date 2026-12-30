@@ -1,0 +1,58 @@
+namespace chordgen
+
+priv fn uk_cell(record: csv.OwnedRecord, index: u64) -> str {
+    if index >= record.len() { "" } else { std.text.from_utf8_lossy(record.field(index)) }
+}
+
+priv fn uk_rows(data: [u8]) -> Vec<SourceRow> fails { Invalid } {
+    let cursor = csv.Cursor.new(csv.bom_len(data), 1)
+    let record = csv.OwnedRecord.new()
+    let opts = csv.Options.tsv()
+    let rows = Vec.new<SourceRow>()
+    try {
+        if cursor.next_record(data, opts, mut record)?.is_none() {
+            fail Invalid { message: "Empty SUBTLEX-UK file" }
+        }
+        let header = Map.new<str,u64>()
+        for i in 0..record.len() {
+            let name = uk_cell(record, i)
+            if header.contains(name) { fail Invalid { message: "Duplicate UK column $name" } }
+            header.insert(move name, i)
+        }
+        let spelling = header.lookup("Spelling") ?? fail Invalid { message: "Missing Spelling" }
+        let tag = header.lookup("DomPoS") ?? fail Invalid { message: "Missing DomPoS" }
+        let score = header.lookup("LogFreq(Zipf)") ?? fail Invalid { message: "Missing LogFreq(Zipf)" }
+        while cursor.next_record(data, opts, mut record)?.is_some() {
+            let word = source_strip(uk_cell(record, spelling))
+            if word.is_empty() { continue }
+            rows.push(SourceRow { word, tag: uk_cell(record, tag), frequency: uk_cell(record, score) })
+        }
+    } catch {
+        Invalid { message } => fail Invalid { message },
+        _ => fail Invalid { message: "Malformed SUBTLEX-UK TSV" }
+    }
+    rows
+}
+
+test "seed UK decodes reordered quoted TSV with replacement and missing cells" {
+    let data = std.bytes.Bytes.new()
+    data.push_str("Extra\tSpelling\tLogFreq(Zipf)\tDomPoS\r\n\"a\tb\nline\"\t\"　Cat \"\t4.375\t\"a\"\"b\"\r\n-\tdog\t5\t")
+    data.push_byte(255)
+    data.push_str("\n-\t \t3\tNoun\n-\tshort\n")
+    let rows = uk_rows(data.view_of())?
+    assert rows.len() == 3
+    assert rows[0].word == "Cat" && rows[0].tag == "a\"b" && rows[0].frequency == "4.375"
+    assert rows[1].tag == "�"
+    assert rows[2].frequency == "" && rows[2].tag == ""
+    assert std.text.from_utf8_slice(seed_csv(rows, 5, 0.0)?)?.ends_with("dog,,false,,5.00,,,\nCat,,false,,4.38,,,\n")
+}
+
+test "seed UK rejects missing or duplicate headers and unclosed quotes" {
+    for text in ["", "Spelling\tDomPoS", "Spelling\tLogFreq(Zipf)", "DomPoS\tLogFreq(Zipf)", "Spelling\tSpelling\tDomPoS\tLogFreq(Zipf)", "Spelling\tDomPoS\tLogFreq(Zipf)\n\"cat"] {
+        let rejected = try {
+            let _rows = uk_rows(text)?
+            false
+        } catch { Invalid { .. } => true }
+        assert rejected
+    }
+}

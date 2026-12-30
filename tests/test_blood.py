@@ -72,6 +72,9 @@ def test_native_help_without_home(standalone, tmp_path, args):
         ["schema"], ["gen", "gen"], ["gen", "--force"], ["gen", "--config"],
         ["gen", "-c", "--dry-run"], ["gen", "-c", ""], ["gen", "--", "--help"], ["gen", "--", "-y"],
         ["--limit", "gen"], ["-y"], ["gen", "word"],
+        ["setup", "--min-frequency", "NaN"], ["setup", "--min-frequency", "inf"],
+        ["setup", "--size"], ["setup", "--min-frequency", "bad"], ["setup", "--source", "--force"],
+        ["gen", "--size", "1"], ["setup", "--limit", "2"], ["setup", "--dry-run"],
     ],
 )
 def test_native_arguments_fail_before_home(standalone, tmp_path, args):
@@ -933,3 +936,252 @@ def test_native_output_literal_merge_key(standalone, tmp_path, key):
     )
     run_native(standalone, tmp_path, "-c", "profile.yaml", "output")
     assert "(prtsc x y)" in (folder / "kanata_chords.kbd").read_text()
+
+
+def cache_source(home, source, member, data):
+    from zipfile import ZIP_DEFLATED, ZipFile
+
+    cache = home / ".config/chordgen/cache"
+    cache.mkdir(parents=True, exist_ok=True)
+    archive = cache / f"{source}.zip"
+    with ZipFile(archive, "w", compression=ZIP_DEFLATED) as outer:
+        outer.writestr(member, data)
+    return archive
+
+
+def setup_sample(home, source):
+    rows = [
+        ("cat", "Noun", 2), ("Cat", "Noun", 4.50), ("CAT", "Verb", 6),
+        ("dog", "noun", 4.75), ("RE", "Letter", 4.50), ("Will", "Name", 7),
+        ("can", "verb", 4.125), ("first", "number", 3.10), ("bad", "", "invalid"),
+    ]
+    if source == "subtlex-uk":
+        text = "DomPoS\tSpelling\tLogFreq(Zipf)\r\n"
+        text += "".join(f'{tag}\t" {word} "\t{freq}\r\n' for word, tag, freq in rows)
+        return cache_source(home, source, "words.txt", text.encode())
+
+    from io import BytesIO
+
+    from openpyxl import Workbook
+
+    book = Workbook()
+    page = book.create_sheet("Active")
+    book.active = page
+    page["A1"], page["J1"], page["O1"] = "Word", "Dom_PoS", "Zipf-value"
+    for i, (word, tag, freq) in enumerate(rows, 3):
+        page[f"A{i}"], page[f"J{i}"], page[f"O{i}"] = word, tag, freq
+    stream = BytesIO()
+    book.save(stream)
+    return cache_source(home, source, "words.xlsx", stream.getvalue())
+
+
+@pytest.mark.parametrize("source", ["subtlex-us", "subtlex-uk"])
+@pytest.mark.parametrize("size", [1, 0, -1, 2000])
+def test_setup_matches_python(standalone, tmp_path, source, size):
+    from chordgen.vocab.pipeline import build_chords_csv
+
+    archive = setup_sample(tmp_path, source)
+    folder = archive.parent.parent
+    args = ["setup", "--size", str(size), "--min-frequency", "3.1"]
+    if source == "subtlex-uk":
+        args.extend(["--source", source])
+    run_native(standalone, tmp_path, *args)
+    assert list(archive.parent.iterdir()) == [archive]
+    assert not (folder / "progress.json").exists()
+    output = (folder / "chords.csv").read_bytes()
+    expected = tmp_path / "expected.csv"
+    build_chords_csv(source, expected, archive.parent, size, 3.1)
+    assert output == expected.read_bytes()
+    if size == 1:
+        assert output.splitlines()[1:] == [b"dog,,false,noun,4.75,,,"]
+    defaults = yaml.safe_load((folder / "config.yaml").read_text())
+    tables = (Path(__file__).parents[1] / "blood/src/tables.blood").read_text()
+    raw = tables.split('fn config_defaults_data() -> str { r##"', 1)[1].split('"##', 1)[0]
+    assert defaults == json.loads(raw)
+
+
+def test_setup_preserves_edits_and_links(standalone, tmp_path):
+    profile = tmp_path / "profile.yaml"
+    args = ["setup", "-c", profile, "--source", "subtlex-uk"]
+    assert run_native(standalone, tmp_path, *args, check=False).returncode == 1
+    assert not list(tmp_path.iterdir())
+    text = "# custom\ngen: {file: nested/words.csv}\n"
+    profile.write_text(text)
+    archive = setup_sample(tmp_path, "subtlex-uk")
+    progress = archive.parent.parent / "progress.json"
+    progress.write_bytes(b"untouched")
+    run_native(standalone, tmp_path, *args)
+    file = tmp_path / "nested/words.csv"
+    original = file.rename(tmp_path / "original")
+    original.write_bytes(b"edited")
+    original.chmod(0o640)
+    file.symlink_to(original)
+    run_native(standalone, tmp_path, "setup", "-c", profile, "--source", "unavailable")
+    assert original.read_bytes() == b"edited"
+    run_native(standalone, tmp_path, *args, "--force")
+    assert file.is_symlink() and original.stat().st_mode & 0o777 == 0o640
+    assert b"dog,,false,noun,4.75" in original.read_bytes()
+    for protected in [profile, progress, archive]:
+        file.unlink()
+        file.symlink_to(protected)
+        before = protected.read_bytes()
+        assert run_native(standalone, tmp_path, *args, "--force", check=False).returncode == 1
+        assert protected.read_bytes() == before
+    assert profile.read_text() == text and progress.read_bytes() == b"untouched"
+
+
+@pytest.mark.parametrize("member, data", [
+    ("bad.txt", b"Spelling\tDomPoS\tLogFreq(Zipf)\ncat\tnoun\tNaN"),
+    ("bad.txt", b"Spelling\tWrong\ncat\t4.2"),
+    ("../outside", b"Spelling\tDomPoS\tLogFreq(Zipf)\ncat\tnoun\t4.2"),
+    ("broken.xlsx", b"not a workbook"),
+    ("broken.zip", b""),
+])
+def test_setup_bad_cache_keeps_dictionary(standalone, tmp_path, member, data):
+    source = "subtlex-us" if member.endswith(".xlsx") else "subtlex-uk"
+    archive = cache_source(tmp_path, source, member, data)
+    if not data:
+        archive.write_bytes(b"bad")
+    dictionary = archive.parent.parent / "chords.csv"
+    dictionary.write_bytes(b"edited")
+    result = run_native(standalone, tmp_path, "setup", "--force", "--source", source, check=False)
+    assert result.returncode == 1 and str(archive) in result.stderr and "remove" in result.stderr.lower()
+    assert dictionary.read_bytes() == b"edited"
+    assert not (dictionary.parent / "outside").exists()
+
+
+def test_setup_help_and_noop(standalone, tmp_path):
+    result = subprocess.run(
+        [standalone, "setup", "--help"], env={"PATH": ""}, cwd=tmp_path,
+        check=True, text=True, capture_output=True,
+    )
+    for value in ["--source", "subtlex-us", "subtlex-uk", "--size", "2000",
+                  "--min-frequency", "3.0", "--force", "chords.csv", "cache"]:
+        assert value in result.stdout
+    folder = tmp_path / ".config/chordgen"
+    folder.mkdir(parents=True)
+    (folder / "chords.csv").write_bytes(b"mine")
+    run_native(standalone, tmp_path, "setup", "--source", "unknown")
+    assert (folder / "chords.csv").read_bytes() == b"mine"
+    assert (folder / "config.yaml").is_file()
+    assert not (folder / "cache").exists()
+    failed = run_native(standalone, tmp_path, "setup", "--source", "unknown", "--force", check=False)
+    assert failed.returncode == 1 and "subtlex-us" in failed.stderr and "subtlex-uk" in failed.stderr
+    assert (folder / "chords.csv").read_bytes() == b"mine"
+
+
+def test_setup_failed_save_keeps_prior_directory(standalone, tmp_path):
+    folder = setup_sample(tmp_path, "subtlex-uk").parent.parent
+    target = folder / "chords.csv"
+    target.mkdir()
+    (target / "keep").write_text("mine")
+    result = run_native(standalone, tmp_path, "setup", "--source", "subtlex-uk", "--force", check=False)
+    assert result.returncode == 1 and str(target) in result.stderr
+    assert (target / "keep").read_text() == "mine"
+    assert {p.name for p in folder.iterdir()} == {"config.yaml", "cache", "chords.csv"}
+
+
+def test_setup_protects_both_archives_and_progress_path(standalone, tmp_path):
+    uk = setup_sample(tmp_path, "subtlex-uk")
+    us = setup_sample(tmp_path, "subtlex-us")
+    before = uk.read_bytes(), us.read_bytes()
+    folder = uk.parent.parent
+    file = folder / "chords.csv"
+    file.symlink_to(us)
+    args = ["setup", "--source", "subtlex-uk"]
+    assert run_native(standalone, tmp_path, *args, "--force", check=False).returncode == 1
+    assert file.is_symlink() and before == (uk.read_bytes(), us.read_bytes())
+    progress = folder / "progress.json"
+    config = folder / "config.yaml"
+    config.write_text("gen: {file: ~/.config/chordgen/progress.json/words.csv}\n")
+    assert run_native(standalone, tmp_path, *args, check=False).returncode == 1
+    assert not progress.exists()
+    config.write_text("gen: {file: words.csv}\n")
+    progress.symlink_to(uk)
+    error = run_native(standalone, tmp_path, *args, check=False)
+    assert error.returncode == 1 and "remove" not in error.stderr.lower()
+    assert before == (uk.read_bytes(), us.read_bytes())
+
+
+@pytest.mark.parametrize("part, old, new", [
+    ("[Content_Types].xml", None, None),
+    ("[Content_Types].xml", b"</Types>", b"</Wrong>"),
+    ("[Content_Types].xml", b"</Types>", b"<Override/></Types>"),
+    ("[Content_Types].xml", b"<Types ", b"<?xml garbage?><Types "),
+    ("[Content_Types].xml", b"</Types>", b'<?xml version="1.0"?></Types>'),
+    ("xl/workbook.xml", b'r:id="rId1"', b'r:id="missing"'),
+    ("xl/_rels/workbook.xml.rels", b'Id="rId1"', b'Id="rId1" TargetMode="wrong"'),
+    ("xl/worksheets/sheet2.xml", b'r="O3"', b'r="O0"'),
+    ("xl/worksheets/sheet2.xml", b't="inlineStr"', b't="bogus"'),
+    ("xl/workbook.xml", b"<workbookView ", b"<workbookVie "),
+    ("xl/workbook.xml", b"<bookViews>", b'<bookViews><workbookView activeTab="0"/></bookViews><bookViews>'),
+    ("xl/worksheets/sheet2.xml", b'ref="A1:O11"', b'ref="A1:J11"'),
+    ("xl/worksheets/sheet2.xml", b'ref="A1:O11"', b'ref="A1:A1"'),
+    ("xl/worksheets/sheet2.xml", b'r="O4" t="n"', b'r="O4" t="d"'),
+    ("xl/worksheets/sheet2.xml", b"<v>4.5</v>", b"<v>NaN</v>"),
+    ("xl/worksheets/sheet2.xml", b"<v>4.5</v>", b"<v>INF</v>"),
+    ("xl/worksheets/sheet2.xml", b"<sheetData>", b'<row r="1"/><sheetData>'),
+    ("xl/workbook.xml", b'activeTab="1"', b'activeTab=""'),
+    ("xl/workbook.xml", b'sheetId="2"', b'sheetId="bad"'),
+    ("xl/_rels/workbook.xml.rels", b'Id="rId2"', b'Id="rId2" Unknown="junk"'),
+    ("xl/worksheets/sheet2.xml", b"<v>4.5</v>", b"<v>4</v><v>5</v>"),
+    ("xl/worksheets/sheet2.xml", b"<sheetData>", b"<sheetData>garbage"),
+    ("xl/worksheets/sheet2.xml", b"<sheetData>",
+     b'<sheetData xmlns:p="urn:foo" xmlns:q="urn:foo" p:x="1" q:x="2">'),
+    ("xl/workbook.xml", b"http://schemas.openxmlformats.org/officeDocument/2006/relationships", b"urn:wrong"),
+    ("xl/_rels/workbook.xml.rels", b"Type=", b"Other="),
+    ("xl/worksheets/sheet2.xml", b"<row ", b'<row bad:key="1" '),
+    ("xl/worksheets/sheet2.xml", b"http://schemas.openxmlformats.org/spreadsheetml/2006/main", b"urn:wrong"),
+])
+def test_setup_rejects_broken_workbook(standalone, tmp_path, part, old, new):
+    from io import BytesIO
+    from zipfile import ZipFile
+
+    archive = setup_sample(tmp_path, "subtlex-us")
+    with ZipFile(archive) as outer:
+        original = outer.read("words.xlsx")
+    stream = BytesIO()
+    with ZipFile(BytesIO(original)) as source, ZipFile(stream, "w") as target:
+        assert part in source.namelist()
+        for name in source.namelist():
+            data = source.read(name)
+            if name == part:
+                if old is None:
+                    continue
+                assert old in data
+                data = data.replace(old, new)
+            target.writestr(name, data)
+    cache_source(tmp_path, "subtlex-us", "words.xlsx", stream.getvalue())
+    cached = archive.read_bytes()
+    folder = archive.parent.parent
+    dictionary = folder / "chords.csv"
+    progress = folder / "progress.json"
+    dictionary.write_bytes(b"mine")
+    progress.write_bytes(b"learned")
+    result = run_native(standalone, tmp_path, "setup", "--force", check=False)
+    assert result.returncode == 1 and str(archive) in result.stderr
+    assert archive.read_bytes() == cached
+    assert dictionary.read_bytes() == b"mine" and progress.read_bytes() == b"learned"
+
+
+def test_setup_uses_first_workbook_view(standalone, tmp_path):
+    from io import BytesIO
+
+    from openpyxl import Workbook
+    from openpyxl.workbook.views import BookView
+
+    from chordgen.vocab.pipeline import build_chords_csv
+
+    book = Workbook()
+    book.create_sheet()
+    book.views.append(BookView(activeTab=1))
+    for page, word in zip(book, ["dog", "cat"]):
+        page["A2"], page["J2"], page["O2"] = word, "noun", 4.75
+    stream = BytesIO()
+    book.save(stream)
+    cache = cache_source(tmp_path, "subtlex-us", "words.xlsx", stream.getvalue()).parent
+    run_native(standalone, tmp_path, "setup")
+    expected = tmp_path / "expected.csv"
+    build_chords_csv("subtlex-us", expected, cache, 2000, 3)
+    assert b"dog," in expected.read_bytes()
+    assert (cache.parent / "chords.csv").read_bytes() == expected.read_bytes()

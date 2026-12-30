@@ -8,7 +8,7 @@ executable. On a 2,000-word dictionary it finished in **48.8 ms**, about
 ## Build and run
 
 Run these commands from the `blood/` directory. The first build fetches the
-CSV, YAML, and regex packages pinned in [package.lock](package.lock).
+dependencies pinned in [package.lock](package.lock).
 
 ```sh
 blood build --release -o chordgen-blood
@@ -40,8 +40,16 @@ same dictionary and progress paths as generation.
 
 Run `./chordgen-blood output` to export the saved dictionary in the
 [configured formats](../docs/commands/output.md). It leaves progress alone.
-Use the Python CLI for `setup` and practice. See the [generation guide](../docs/commands/gen.md) for
+Use the Python CLI for practice. See the [generation guide](../docs/commands/gen.md) for
 configuration and assignment behavior.
+
+## Create a dictionary
+
+Run `chordgen-blood setup` to create a default config and seed the dictionary
+from SUBTLEX-US. For British English, use `chordgen-blood setup --source subtlex-uk`.
+Both commands reuse [cached archives](../docs/commands/setup.md) offline.
+An existing dictionary is kept unless you pass `--force`. Back up hand edits
+before replacing it. Run `gen` separately to assign chords.
 
 ## Performance
 
