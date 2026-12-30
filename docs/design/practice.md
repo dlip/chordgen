@@ -211,6 +211,18 @@ Each of these arrays retains its newest 200 observations independently.
 
 ## Speed drills
 
+`chordgen-blood drill [WORDS...] [-f FILE]` runs a terminal speed session with the same pool, timer, scoring, restart and summary rules below.
+Read the selected `drill` settings, current layout and home-relative history when building the initial pool.
+The screen shows progress, running WPM, active input, subsequent prompts and keyboard feedback.
+Tab cancels an unfinished attempt without a score, reloads the history and starts a fresh session.
+Quitting or a terminal error never records a partial personal best.
+Random order can differ between engines, while a supplied fixed draw sequence and event times give the same prompts and results.
+
+For a single custom prompt `cat` in count mode with target 1, typing `cat` and its space in two seconds from the first correct key yields 24 WPM and 100% accuracy.
+With no previous score, the result creates one layout record in `scores.json`.
+Repeating that speed leaves the file unchanged.
+A timed session finishes on the clock even if no further input arrives after typing starts.
+
 Default drill samples a sorted pool of available forms with their own Review cards.
 `drill.include_alts` defaults to true and disabling it removes alt-only forms from both default and explicit pools.
 **Schema discrepancy.** The generated setting description suggests graduation of the base suffices, but the default pool checks each alt independently.
@@ -222,7 +234,7 @@ Empty pools distinguish no graduated words from no matching custom forms.
 Initially sample up to `show_words` (10) pool positions without replacement.
 After each commit draw one random replacement independently, allowing repeats.
 An exact assigned primary supplies the hint before any alt.
-**Observed hint discrepancy.** Drill and book build their hint indexes from all assigned rows, including contractions excluded from learning.
+**Observed Python hint discrepancy.** Python drill and book build their hint indexes from all assigned rows, including contractions excluded from learning.
 For example, let `'s` on chord `s` with category `contraction` precede `cat` on `ct`, with both rows listing `cats` in slot 1.
 For a current Review card for `cats`, learn shows `ct1` while drill and book show `s1` when hints are visible.
 A mistake reveals the current chord until commit and `always_show_chords` (default false) reveals the whole row.
@@ -234,6 +246,13 @@ Use actual elapsed wall time and five characters per word, counting accepted cha
 Accuracy divides error-free completed words by all completed words, showing zero for none.
 List failed prompts with hints in first-error order, deduplicating even when time expires mid-word.
 Tab abandons or restarts a session, reloads progress and draws again from the existing dictionary.
+
+Blood uses the winning practice mapping for learned hints, including the slot modifier.
+In the contraction example above, its learned hint for `cats` is `ct1`.
+Custom words outside the practice repertoire can still use the raw assigned bindings when explicitly requested.
+Save a new record by replacing only the score file after successful serialization, preserving other layouts.
+A malformed score history reports the error and stays intact.
+A score write failure leaves the result visible and identifies it as unsaved.
 
 ### Personal bests
 
