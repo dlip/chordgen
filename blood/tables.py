@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import get_args
 
 from chordgen import alt_generator as alt
+from chordgen.book import _TYPEABLE_REPLACEMENTS
 from chordgen.config import Config
 from chordgen.keyboards import directional, standard
 
@@ -79,7 +80,8 @@ data = {
     "config_defaults": config.model_dump(mode="json"),
     "export_case": export_case,
     "export_alnum": intervals(str.isalnum),
-
+    "document_alpha": intervals(str.isalpha),
+    "typeable": _TYPEABLE_REPLACEMENTS,
 }
 output = Path(__file__).parent / "src" / "tables.blood"
 with output.open("w") as f:

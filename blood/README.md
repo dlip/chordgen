@@ -34,6 +34,11 @@ If the progress rename fails, it restores the original CSV. If restoration
 also fails, the error names the recovery copy. A crash between renames can
 still interrupt the update.
 
+Run `chordgen-blood analyze novel.epub --limit 10` to see
+[coverage and learning suggestions](../docs/commands/analyze.md) for a
+local text. Add `--baseline-wpm 60` to compare measured recall times with
+typing at 60 WPM. The report leaves your progress and reading position intact.
+
 Run `chordgen-blood difficult --limit 10` for a read-only report of
 [lapses and recall times](../docs/commands/difficult.md). It uses the
 same dictionary and progress paths as generation.

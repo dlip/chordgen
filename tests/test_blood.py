@@ -1185,3 +1185,122 @@ def test_setup_uses_first_workbook_view(standalone, tmp_path):
     build_chords_csv("subtlex-us", expected, cache, 2000, 3)
     assert b"dog," in expected.read_bytes()
     assert (cache.parent / "chords.csv").read_bytes() == expected.read_bytes()
+
+
+def test_native_analyze_read_only(standalone, tmp_path):
+    from fsrs import Card
+    from chordgen.chord import CSV_FIELDS, build_repertoire, mapping_fingerprints
+    from chordgen.config import Config
+    from chordgen.keyboard_view import resolve_keyboard_layout
+
+    folder = tmp_path / ".config/chordgen"
+    folder.mkdir(parents=True)
+    config = tmp_path / "alternate.yaml"
+    dictionary = tmp_path / "words.csv"
+    config.write_text(yaml.safe_dump({"gen": {"file": str(dictionary)}}))
+    rows = ["Cat,tc,false,noun,4,cats,,", "old,o,false,,3,,,"]
+    dictionary.write_text(",".join(CSV_FIELDS) + "\n" + "\n".join(rows) + "\n")
+    text = tmp_path / "sample.MD"
+    args = ("analyze", text, "-c", config)
+    text.write_text(" ".join("word" + chr(97 + i) for i in range(21)))
+    out = run_native(standalone, tmp_path, *args).stdout
+    assert "wordt: 1" in out and "wordu: 1" not in out
+    out = run_native(standalone, tmp_path, "--limit", "1", *args).stdout
+    assert "worda: 1" in out and "wordb: 1" not in out
+    text.write_text("# Cat, CATS cats dog! 猫 ...")
+    out = run_native(standalone, tmp_path, *args).stdout
+    assert "Assigned coverage: 3/4 (75.0%)" in out
+    assert "3 tokens [base first" in out
+    assert not list(folder.iterdir())
+
+    mappings = build_repertoire([dict(zip(CSV_FIELDS, row.split(","))) for row in rows])
+    hashes = mapping_fingerprints(mappings, *resolve_keyboard_layout(Config()))
+    card = Card().to_dict()
+    words = {
+        "Cat": {"card": {**card, "state": 2}, "mapping": hashes["Cat"]},
+        "cats": {"card": card, "mapping": hashes["cats"], "recall_seconds": [True, -1, "3", 1.2]},
+        "old": {"card": {**card, "state": 2}},
+    }
+    progress = folder / "progress.json"
+    progress.write_text(json.dumps({"version": 4, "words": words}))
+    (folder / "books.json").write_text("{}")
+
+    def snapshot():
+        return {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+
+    before = snapshot()
+    out = run_native(standalone, tmp_path, *args, "--baseline-wpm", "60").stdout
+    assert "Independently learned coverage: 1/4 (25.0%)" in out
+    assert "Legacy mapping identity unknown for 1" in out
+    assert "cats: 2 tokens [independent form]" in out
+    assert "1.20s (n=1)" in out and "-0.40s over 2 tokens" in out
+    assert snapshot() == before
+    overflow = run_native(standalone, tmp_path, *args, "--baseline-wpm", "1e-307", check=False)
+    assert overflow.returncode == 1 and not overflow.stdout
+    words["cats"]["card"] = {}
+    progress.write_text(json.dumps({"version": 4, "words": words}))
+    result = run_native(standalone, tmp_path, *args, check=False)
+    assert result.returncode == 1 and "cats" in result.stderr and not result.stdout
+
+
+def test_native_analyze_arguments(standalone, tmp_path):
+    assert "TEXT" in run_native(standalone, tmp_path, "analyze", "--help").stdout
+    for args in [(), ("text", "extra"), ("text", "--limit", "0"),
+                 *(("text", "--baseline-wpm", n) for n in ["0", "-1", "nan", "inf", "bad"])]:
+        result = run_native(standalone, tmp_path, "analyze", *args, check=False)
+        assert result.returncode == 1 and not result.stdout
+        assert "config.yaml" not in result.stderr
+    assert not list(tmp_path.iterdir())
+
+
+def test_native_analyze_epub(standalone, tmp_path):
+    from zipfile import ZipFile
+
+    folder = tmp_path / ".config/chordgen"
+    folder.mkdir(parents=True)
+    (folder / "config.yaml").write_text("gen: {}\n")
+    (folder / "chords.csv").write_text(
+        "word,chord,pinned,category,frequency,alt1,alt2,alt3\ncat,ct,false,,5,,,\n"
+    )
+    path = tmp_path / "novel.EPUB"
+    with ZipFile(path, "w") as archive:
+        archive.writestr("META-INF/container.xml",
+                         '\ufeff<container><rootfiles><rootfile full-path="OPS/content.opf"/></rootfiles></container>')
+        archive.writestr("OPS/content.opf",
+                         '\ufeff<package><metadata/><manifest>'
+                         '<item id="nav" properties="nav" href="nav.xhtml" media-type="application/xhtml+xml"/>'
+                         '<item id="one" href="../body.xhtml?time=10:20#id:1" media-type="application/xhtml+xml"/>'
+                         '</manifest><spine><itemref idref="one"/></spine></package>')
+        archive.writestr("OPS/nav.xhtml", "<html><body>Contents</body></html>")
+    incomplete = tmp_path / "incomplete.epub"
+    with ZipFile(path) as source, ZipFile(incomplete, "w") as archive:
+        for name in source.namelist():
+            data = source.read(name).replace(b'#id:1" media-type="application/xhtml+xml"', b'#id:1"')
+            archive.writestr(name, data)
+    result = run_native(standalone, tmp_path, "analyze", incomplete, check=False)
+    assert result.returncode == 1 and incomplete.name in result.stderr and not result.stdout
+
+    result = run_native(standalone, tmp_path, "analyze", path, check=False)
+    assert result.returncode == 1 and path.name in result.stderr and not result.stdout
+    with ZipFile(path, "a") as archive:
+        archive.writestr("body.xhtml", "\ufeff<html><body>Cat&#160;cat<script>dog</script></body></html>")
+    out = run_native(standalone, tmp_path, "analyze", path).stdout
+    assert "Assigned coverage: 2/3 (66.7%)" in out
+    assert "contents: 1" in out
+
+    for member, old, new in [
+        ("OPS/content.opf", b'idref="one"', b'idref="missing"'),
+        ("OPS/content.opf", b'id="nav"', b'id="one"'),
+        ("body.xhtml", b"<body>", b"<body/><body>"),
+        ("body.xhtml", b"<body>", b"<body><body/>"),
+        ("body.xhtml", b"body", b"div"),
+    ]:
+        broken = tmp_path / "broken.epub"
+        with ZipFile(path) as source, ZipFile(broken, "w") as archive:
+            for name in source.namelist():
+                data = source.read(name)
+                archive.writestr(name, data.replace(old, new) if name == member else data)
+        result = run_native(standalone, tmp_path, "analyze", broken, check=False)
+        assert result.returncode == 1 and broken.name in result.stderr and not result.stdout
+        if b"missing" in new:
+            assert "missing" in result.stderr
