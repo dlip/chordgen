@@ -36,8 +36,11 @@ still interrupt the update.
 
 Run `chordgen-blood difficult --limit 10` for a read-only report of
 [lapses and recall times](../docs/commands/difficult.md). It uses the
-same dictionary and progress paths as generation. Use the Python CLI
-for `setup`, `output`, and practice. See the [generation guide](../docs/commands/gen.md) for
+same dictionary and progress paths as generation.
+
+Run `./chordgen-blood output` to export the saved dictionary in the
+[configured formats](../docs/commands/output.md). It leaves progress alone.
+Use the Python CLI for `setup` and practice. See the [generation guide](../docs/commands/gen.md) for
 configuration and assignment behavior.
 
 ## Performance

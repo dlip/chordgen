@@ -1,0 +1,396 @@
+namespace chordgen
+
+// None identifies built-in punctuation. Keep Kanata modifiers separate because
+// the separator before source keys is significant even with an empty prefix.
+struct ExportBinding {
+    row: Option<u64> = .None
+    slot: u64 = 0
+    shifted: bool = false
+    name: str = ""
+    text: str
+    prefix: Vec<str> = []
+    keys: Vec<str>
+}
+
+priv struct ExportRules {
+    format: str
+    aliases: Map<str,str>
+    normal: Vec<str>
+    shifted: Vec<str>
+    mods: Vec<Vec<str>>
+    cases: Map<str,Vec<str>>
+    sigma: Vec<u64>
+    alnum: Vec<u64>
+    limit: i64 = 0
+    timeout: i64 = 0
+}
+
+priv fn export_rules(cfg: Settings, format: str, qwerty: bool)
+    -> ExportRules fails { Invalid, std.json.Bad } {
+    let path = "output.$format"
+    let rules = ExportRules {
+        format: format.clone(), aliases: Map.new<str,str>(),
+        normal: cfg.list("$path.chord_keys"), shifted: cfg.list("$path.shifted_chord_keys"),
+        mods: [[], cfg.list("$path.alt1_keys"), cfg.list("$path.alt2_keys"), cfg.list("$path.alt3_keys")],
+        sigma: sigma_context(),
+        alnum: std.json.decode<Vec<u64>>(export_alnum_data())?,
+        cases: std.json.decode<Map<str,Vec<str>>>(export_case_data())?
+    }
+    if format == "kanata" || format == "zmk" {
+        rules.limit = cfg.integer("$path.limit")?
+        rules.timeout = cfg.integer("$path.chord_timeout")?
+    }
+    if format == "kanata" {
+        rules.aliases = cfg.maps.lookup("$path.key_mapping") ?? Map.new<str,str>()
+        if qwerty && rules.aliases.is_empty() {
+            for key in characters("abcdefghijklmnopqrstuvwxyz") { rules.aliases.insert(key.clone(), key.clone()) }
+        }
+    } else if format == "qmk" {
+        rules.aliases = cfg.maps.lookup("$path.key_codes") ?? Map.new<str,str>()
+    } else if format == "zmk" {
+        let index = 0u64
+        for line in cfg.list("$path.key_positions") {
+            for key in characters(line) {
+                if key == " " { continue }
+                rules.aliases.insert(key.clone(), "$index")
+                index += 1
+            }
+        }
+    } else if format != "charachorder" && format != "training" {
+        fail Invalid { message: "Unknown output format $format" }
+    }
+    rules
+}
+
+priv fn export_upper(rules: ExportRules, key: str) -> str {
+    if rules.cases.lookup(key) is .Some(forms) { return forms[0].clone() }
+    key.clone()
+}
+
+// An odd number of interval edges at or below a scalar means it is inside.
+priv fn in_ranges(edges: [u64], key: str) -> bool {
+    for ch in key.chars() {
+        let code = ch.to_u64()
+        let index = std.slice.partition_point(edges, |v: u64| -> bool { v <= code })
+        if index % 2 == 0 { return false }
+    }
+    true
+}
+
+priv fn letter_context(rules: ExportRules, key: str) -> u64 {
+    for ch in key.chars() {
+        let code = ch.to_u64()
+        let end = std.slice.partition_point(rules.sigma, |v: u64| -> bool { v / 4 <= code })
+        return rules.sigma[end - 1] % 4
+    }
+    0
+}
+
+priv fn final_sigma(rules: ExportRules, letters: [str], at: u64) -> bool {
+    let before = at
+    while before > 0 && letter_context(rules, letters[before - 1]) == 2 { before -= 1 }
+    if before == 0 || letter_context(rules, letters[before - 1]) != 1 { return false }
+    let after = at + 1
+    while after < letters.len() && letter_context(rules, letters[after]) == 2 { after += 1 }
+    after == letters.len() || letter_context(rules, letters[after]) != 1
+}
+
+priv fn capitalized(rules: ExportRules, word: str) -> str {
+    let text = ""
+    let letters = characters(word)
+    for i in 0..letters.len() {
+        let key = letters[i]
+        if key == "Σ" && final_sigma(rules, letters, i) { text.push("ς") }
+        else if rules.cases.lookup(key) is .Some(forms) {
+            text.push(forms[if text.is_empty() { 1u64 } else { 2u64 }])
+        } else { text.push(key) }
+    }
+    text
+}
+
+priv fn qmk_code(rules: ExportRules, key: str) -> str fails { Invalid } {
+    let k = export_upper(rules, key)
+    if rules.aliases.lookup(k) is .Some(code) { return code }
+    match k {
+        ";" => "KC_SCLN", "," => "KC_COMMA", "." => "KC_DOT",
+        "'" => "KC_QUOT", "-" => "KC_MINUS",
+        _ => {
+            if !in_ranges(rules.alnum, k) { fail Invalid { message: "Unknown QMK key '$k' in output.qmk.key_codes" } }
+            "KC_$k"
+        },
+    }
+}
+
+priv fn zmk_code(key: str) -> str {
+    match key {
+        "'" => "QUOT", ";" => "SEMI", "," => "COMMA", "." => "DOT",
+        "-" => "MINUS", " " => "SPC", "@" => "AT", "?" => "QUESTION", "←" => "BSPC",
+        _ => key.clone(),
+    }
+}
+
+priv fn resolve_binding(rules: ExportRules, chord: str, mut b: ExportBinding) fails { Invalid } {
+    let modifiers = if b.shifted { rules.shifted.clone() } else { rules.normal.clone() }
+    for key in rules.mods[b.slot] { modifiers.push(key.clone()) }
+    let keys = characters(chord)
+    if rules.format == "kanata" {
+        b.prefix = move modifiers
+        for key in keys {
+            let .Some(code) = rules.aliases.lookup(key) else {
+                fail Invalid { message: "Missing Kanata source key for '$key' in output.kanata.key_mapping" }
+            }
+            b.keys.push(code)
+        }
+    } else if rules.format == "qmk" {
+        let id = chord.replace("'", "_").replace("-", "_")
+        b.name = "c_${id}${b.slot}"
+        if b.shifted { b.name.push("s") }
+        for key in keys { b.keys.push(qmk_code(rules, key)?) }
+        for key in modifiers { b.keys.push(key.clone()) }
+    } else {
+        if b.row.is_some() {
+            b.name = "c_${chord.replace("'", "_")}"
+            for _ in 0..b.slot { b.name.push("_") }
+            if b.shifted { b.name = "s_${b.name}" }
+        }
+        for key in modifiers { keys.push(key.clone()) }
+        for key in keys {
+            let .Some(pos) = rules.aliases.lookup(key) else {
+                fail Invalid { message: "Missing ZMK key '$key' in output.zmk.key_positions" }
+            }
+            b.keys.push(pos)
+        }
+    }
+}
+
+// Resolve all translations for one format before touching its destinations.
+priv fn export_bindings(rules: ExportRules, entries: [Entry]) -> Vec<ExportBinding> fails { Invalid } {
+    let result = Vec.new<ExportBinding>()
+    if rules.format == "zmk" {
+        for p in [";", ",", "."] {
+            if !rules.aliases.contains(p) { continue }
+            let b = ExportBinding { name: "c_${zmk_code(p)}", text: "←$p ", keys: [] }
+            resolve_binding(rules, p, mut b)?
+            result.push(move b)
+        }
+    }
+    let count = 0i64
+    for i in 0..entries.len() {
+        let entry = entries[i]
+        if entry.chord.is_empty() { continue }
+        if rules.limit != 0 && count >= rules.limit { break }
+        count += 1
+        let contraction = entry.category == "contraction"
+        if rules.format == "charachorder" || rules.format == "training" {
+            let text = entry.word.clone()
+            if contraction && rules.format == "charachorder" { text = "\x08$text" }
+            result.push(ExportBinding { row: .Some(i), text, keys: characters(entry.chord) })
+            continue
+        }
+        let words = [entry.word.clone(), entry.alts[0].clone(), entry.alts[1].clone(), entry.alts[2].clone()]
+        for slot in 0..words.len() {
+            let word = words[slot]
+            if word.is_empty() { continue }
+            for shifted in [false, true] {
+                if shifted && (contraction || rules.shifted.is_empty()) { continue }
+                let text = if shifted && rules.format != "zmk" { capitalized(rules, word) } else { word.clone() }
+                if contraction {
+                    let back = if rules.format == "qmk" { "\\b" } else { "←" }
+                    text = "$back$text"
+                }
+                text.push(" ")
+                let b = ExportBinding { row: .Some(i), slot, shifted, text, keys: [] }
+                resolve_binding(rules, entry.chord, mut b)?
+                result.push(move b)
+            }
+        }
+    }
+    result
+}
+
+priv fn key_strokes(rules: ExportRules, b: ExportBinding) -> str {
+    let parts = Vec.new<str>()
+    for key in characters(b.text) {
+        if rules.format == "zmk" {
+            let code = zmk_code(export_upper(rules, key))
+            if b.shifted && parts.is_empty() { code = "LS($code)" }
+            parts.push("&kp $code")
+        } else if key == " " { parts.push("spc") }
+        else if key == "←" { parts.push("bspc") }
+        else if rules.cases.lookup(key) is .Some(forms) {
+            if forms[3].is_empty() { parts.push(key.clone()) }
+            else { parts.push("S-${forms[2]}") }
+        } else { parts.push(key.clone()) }
+    }
+    std.text.join(parts, " ")
+}
+
+priv fn code_points(text: str) -> str {
+    let codes = Vec.new<str>()
+    for ch in text.chars() { codes.push("${ch.to_u64()}") }
+    std.text.join(codes, ", ")
+}
+
+priv fn strip_right(line: str) -> str {
+    let end = 0u64
+    let offset = 0u64
+    for key in characters(line) {
+        offset += key.len()
+        if !key.trim().is_empty() { end = offset }
+    }
+    line[0..end].clone()
+}
+
+priv fn training_text(bindings: [ExportBinding]) -> str {
+    let output = ""
+    let words = ""
+    let chords = ""
+    for i in 0..bindings.len() {
+        let b = bindings[i]
+        words.push("${b.text} ")
+        chords.push(std.text.join(b.keys, ""))
+        let width = characters(b.text).len() + 1
+        if width > b.keys.len() {
+            for _ in b.keys.len()..width { chords.push(" ") }
+        }
+        if (i + 1) % 10 == 0 {
+            output.push("${strip_right(words)}\n${strip_right(chords)}\n")
+            words = ""
+            chords = ""
+        }
+    }
+    output
+}
+
+priv fn render_output(rules: ExportRules, bindings: [ExportBinding]) -> str {
+    if rules.format == "training" { return training_text(bindings) }
+    let output = ""
+    if rules.format == "charachorder" { output.push("{\"charaVersion\": 1, \"type\": \"chords\", \"chords\": [") }
+    if rules.format == "kanata" { output.push("(defchordsv2\n") }
+    for i in 0..bindings.len() {
+        let b = bindings[i]
+        if rules.format == "charachorder" {
+            if i > 0 { output.push(", ") }
+            let chord = code_points(std.text.join(b.keys, ""))
+            output.push("[[$chord], [${code_points(b.text)}]]")
+        } else if rules.format == "kanata" {
+            let prefix = std.text.join(b.prefix, " ")
+            let keys = std.text.join(b.keys, " ")
+            output.push("  ($prefix $keys) (macro ${key_strokes(rules, b)}) ${rules.timeout} first-release ()\n")
+        } else {
+            let keys = std.text.join(b.keys, ", ")
+            output.push("SUBS(${b.name}, \"${b.text}\", $keys)\n")
+        }
+    }
+    if rules.format == "charachorder" { output.push("]}") }
+    if rules.format == "kanata" { output.push(")") }
+    output
+}
+
+priv fn write_export(format: str, path: str, text: str, protected: [str])
+    needs { std.sys.Fs, std.sys.Stdio } fails { Invalid } {
+    if path == "~" { fail Invalid { message: "$format needs a file destination, got ~" } }
+    try {
+        let target = std.sys.Fs.resolve(path)?
+        for input in protected {
+            if target == input { fail Invalid { message: "$format would overwrite $path" } }
+        }
+        if std.sys.Fs.exists(target)? {
+            let meta = std.sys.Fs.stat(target)?
+            if meta.kind != .File || (meta.mode != 0 && meta.mode.to_u32() & 0o222 == 0) {
+                fail Invalid { message: "$format needs a writable regular file at $path" }
+            }
+            // Atomic replacement alone only checks parent directory permissions.
+            let fd = std.sys.Fs.open(target, .WriteOnlyNoFollow)?
+            std.sys.Fs.close(move fd)?
+        }
+        std.sys.Stdio.write_out("Writing $path\n")?
+        save_file(path, text)?
+    } catch {
+        std.sys.IoError { .. } => fail Invalid { message: "Cannot write $format destination $path" },
+        _ => ?
+    }
+}
+
+priv fn write_zmk(cfg: Settings, rules: ExportRules, bindings: [ExportBinding], home: str, protected: [str])
+    needs { std.sys.Fs, std.sys.Stdio } fails { Invalid } {
+    let macros = r#"#define MACRO(NAME, BINDINGS) \
+        macro_##NAME: macro_##NAME { \
+            compatible = "zmk,behavior-macro"; \
+            #binding-cells = <0>; \
+            wait-ms = <0>; \
+            tap-ms = <10>; \
+            bindings = <BINDINGS>; \
+        };
+
+"#
+    let chords = r#"#define CHORD(NAME, BINDINGS, KEYPOS) \
+        chord_##NAME { \
+            timeout-ms = <"#
+    chords.push("${rules.timeout}")
+    chords.push(r#">; \
+            bindings = <BINDINGS>; \
+            key-positions = <KEYPOS>; \
+            layers = <0>; \
+        };
+
+"#)
+    for b in bindings {
+        let keys = std.text.join(b.keys, " ")
+        macros.push("MACRO(${b.name}, ${key_strokes(rules, b)})\n")
+        chords.push("CHORD(${b.name}, &macro_${b.name}, $keys)\n")
+    }
+    write_export("zmk", expand(cfg.value("output.zmk.macros_file"), home), macros, protected)?
+    write_export("zmk", expand(cfg.value("output.zmk.chords_file"), home), chords, protected)?
+}
+
+priv fn output_command(config: str, home: str) needs { std.sys.Fs, std.sys.Stdio }
+    fails { Invalid, std.sys.IoError, std.Malformed, csv.Error, yaml.Error, std.json.Bad } {
+    let path = expand(config, home)
+    let view = config_view(std.sys.Fs.read_text(path)?)?
+    let file = expand(view.consume("gen.file", false)?.value("gen.file"), home)
+    // Match the universal newline handling of Python's text-mode CSV reader,
+    // including line breaks embedded in quoted fields.
+    let input = std.sys.Fs.read_text(file)?.replace("\r\n", "\n").replace("\r", "\n")
+    let data = parse_rows(input, false, true)?
+    let seen = Set.new<str>()
+    for entry in data.entries {
+        if !entry.chord.is_empty() && !seen.insert(canonical_key(entry.chord)) {
+            fail Invalid { message: "Duplicate chord: ${entry.chord}" }
+        }
+    }
+    let formats = view.consume("output.formats", false)?.list("output.formats")
+    if formats.is_empty() { return }
+    let protected: Vec<str> = [std.sys.Fs.resolve(path)?, std.sys.Fs.resolve(file)?]
+    // A broken progress path must not prevent exporting to unrelated files.
+    let progress_path = "$home/.config/chordgen/progress.json"
+    let history = try { std.sys.Fs.resolve(progress_path)? }
+        catch { std.sys.IoError { .. } => progress_path.clone() }
+    protected.push(history)
+    for format in formats {
+        let qwerty = format == "kanata" &&
+            view.consume("gen.keyboard.type", false)?.value("gen.keyboard.type") == "standard" &&
+            view.consume("gen.keyboard.standard.layout", false)?.value("gen.keyboard.standard.layout") == "qwerty"
+        let cfg = view.consume("output.$format", false)?
+        let rules = export_rules(cfg, format, qwerty)?
+        let bindings = export_bindings(rules, data.entries)?
+        if format == "zmk" {
+            write_zmk(cfg, rules, bindings, home, protected)?
+        } else {
+            let dest = expand(cfg.value("output.$format.file"), home)
+            write_export(format, dest, render_output(rules, bindings), protected)?
+        }
+    }
+}
+
+test "Kanata bindings expose source rows and sparse slots without writing" {
+    let view = config_view("output: {kanata: {limit: 1, key_mapping: {c: x, t: y}}}")?
+    let rules = export_rules(view.consume("output", false)?, "kanata", true)?
+    let data = read_csv("word,chord,alt3\nskip,,\ncat,ct,cats\nother,o,\n")?
+    let items = export_bindings(rules, data.entries)?
+    assert items.len() == 4
+    assert items[2].row == .Some(1) && items[2].slot == 3 && !items[2].shifted
+    assert std.text.join(items[2].prefix, " ") == "prtsc lalt spc"
+    assert std.text.join(items[2].keys, " ") == "x y"
+    assert items[2].text == "cats " && items[3].text == "Cats "
+}
