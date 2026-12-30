@@ -1,6 +1,6 @@
 # Vocabulary and inflection
 
-Python [setup](../commands/setup.md) seeds the dictionary and [add](../commands/add.md) extends it one accepted mapping at a time.
+[Setup](../commands/setup.md) seeds the dictionary and [add](../commands/add.md) extends it one accepted mapping at a time.
 Both Python and Blood generate alternate spellings from the saved category and word.
 For example, a single chord for `run` can also type `runs`, `ran` and `running` with three different slot modifiers.
 The dictionary can still contain a separate row for `ran` with its own frequency.
@@ -27,6 +27,31 @@ A corrupt cached archive can therefore fail repeatedly until removed.
 Skip missing words and missing or unparseable frequencies.
 US converts the word cell to text as supplied and UK trims surrounding whitespace.
 
+### Standalone setup
+
+`chordgen-blood setup` creates a missing default configuration and seeds the selected CSV using the same sources, [selection rules](#normalization-and-selection) and column order as Python.
+The initial YAML contains the complete portable defaults, including `gen.file: ~/.config/chordgen/chords.csv`, all five output formats and an empty Kanata key map.
+Python can use these files immediately.
+A missing explicit nondefault config is an error.
+An existing config keeps its bytes even with `--force`.
+An existing dictionary without `--force` returns success before cache or network access.
+
+The native downloader fetches only the selected source over HTTPS with certificate and hostname verification.
+It uses the source table's cache names and accepts the same cached ZIP files as Python.
+A cached archive supports offline setup, including `setup --force --source subtlex-uk`.
+The shared in-process archive reader supplies named member bytes to format-specific readers without extracting arbitrary paths, running external commands or resolving external XML entities.
+Reject corrupt archives, unsupported encryption and attempts to traverse outside the archive.
+Apply the single-member rule to SUBTLEX archives only.
+The US reader opens the nested XLSX archive and resolves the active worksheet, shared and inline strings and cached cell values by column reference, including sparse rows.
+The UK reader accepts tab-separated fields and the source's Zipf column as specified above.
+Preserve the published spelling, contraction handling, duplicate selection and two-decimal output of the Python pipeline.
+For example, `setup --size 1` on qualifying `cat` at 4.50 and `dog` at 4.75 writes the header and `dog,,false,noun,4.75,,,` when both are tagged as nouns.
+
+Publish a completed download only after validating the archive and replace an existing dictionary only after a complete successful build.
+A failed download, malformed source or failed write identifies the source or path and exits unsuccessfully without resetting progress or truncating the prior dictionary.
+A corrupt cached input names the file to remove before retrying.
+Setup never performs assignment.
+
 ## Normalization and selection
 
 Trim and lowercase the source part of speech.
@@ -47,8 +72,8 @@ An apostrophe alone does not determine the category.
 Keep the first acceptable occurrence of each lowercase spelling at or above `--min-frequency` (default 3.0), preserving its spelling, category and frequency.
 A later higher score cannot displace an earlier qualifying duplicate, so the choice relies on source ordering.
 Sort survivors by decreasing frequency then increasing lowercase spelling and take the first `--size` (default 2000).
-The implementation uses a Python slice, so zero gives only a header and a negative size cuts rows from the end.
-Create the parent and write the [canonical CSV](interfaces.md#dictionary-contract) directly with LF endings, two decimal places, `pinned=false` and empty chord and slots.
+Both implementations use Python slice semantics, so zero gives only a header and a negative size cuts rows from the end.
+Create the parent and write the [canonical CSV](interfaces.md#dictionary-contract) with LF endings, two decimal places, `pinned=false` and empty chord and slots.
 For example, source cells `RE`, `Letter`, `5.7` produce `'re,,false,contraction,5.70,,,`.
 Setup applies neither the generation ignore list nor the minimum word length.
 
