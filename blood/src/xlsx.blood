@@ -1,0 +1,952 @@
+namespace chordgen
+
+// Feed each bounded part once so token spans stay valid. The scanner checks
+// XML syntax and UTF-8 but leaves nesting, root and entity policy to callers.
+priv struct Part {
+    scanner: xml.Scanner
+    stack: Vec<xml.Token>
+    root: str
+    uri: str
+    defaults: Vec<bool>
+    seen: bool = false
+    empty: bool = false
+    plain_text: bool = false
+    rich_runs: bool = false
+    run_text: bool = false
+}
+
+priv fn new_part(buf: [u8], root: str) -> Part {
+    let scanner = xml.Scanner.with_options(xml.Options { max_token_bytes: 1_048_576, max_attributes: 256 })
+    scanner.push(buf)
+    scanner.finish()
+    let uri = match root {
+        "Types" => "http://schemas.openxmlformats.org/package/2006/content-types",
+        "Relationships" => "http://schemas.openxmlformats.org/package/2006/relationships",
+        _ => SHEET_NS
+    }
+    Part { scanner, stack: [], root: root.clone(), uri, defaults: [] }
+}
+
+// The decoder leaves unknown references verbatim. Every supported XML
+// reference decodes to fewer bytes than its source spelling.
+priv fn check_entities(raw: [u8]) fails { Invalid } {
+    for i in 0..raw.len {
+        if raw[i] != '&' { continue }
+        let end = i + 1
+        while end < raw.len && raw[end] != ';' && raw[end] != '&' { end += 1 }
+        if end == raw.len || raw[end] != ';' ||
+            xml.decode(raw[i..end + 1]).len() == end + 1 - i {
+            fail Invalid { message: "Invalid XLSX entity" }
+        }
+    }
+}
+
+priv const SHEET_NS: str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+priv const OFFICE_NS: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+priv const XML_NS: str = "http://www.w3.org/XML/1998/namespace"
+
+// The XML scanner reports declarations as processing instructions. Reuse
+// its attribute grammar, then enforce declaration order and literal values.
+priv fn check_pi(token: xml.Token, buf: [u8]) fails { Invalid, xml.Error } {
+    let target = std.text.from_utf8_lossy(token.qualified(buf))
+    if std.text.lower(target) != "xml" { return }
+    if token.start != 0 || target != "xml" { fail Invalid { message: "Misplaced XML declaration" } }
+    let body = std.text.from_utf8_lossy(token.content(buf))
+    let data = "<decl${body}/>"
+    let parser = xml.Scanner.new()
+    parser.push(data)
+    parser.finish()
+    let .Token { token: tag } = parser.next()? else { fail Invalid { message: "Invalid XML declaration" } }
+    if tag.kind != .EmptyTag || tag.end != data.len() { fail Invalid { message: "Invalid XML declaration" } }
+    let attrs = tag.attrs(data)
+    let stage = 0u64
+    loop {
+        let .Some(a) = attrs.next(data) else { break }
+        let name = a.qualified(data)
+        let value = std.text.from_utf8_lossy(a.raw_value(data))
+        if stage == 0 && std.bytes.eq(name, "version") && value == "1.0" { stage = 1 }
+        else if stage == 1 && std.bytes.eq(name, "encoding") && std.text.lower(value) == "utf-8" { stage = 2 }
+        else if (stage == 1 || stage == 2) && std.bytes.eq(name, "standalone") && (value == "yes" || value == "no") { stage = 3 }
+        else { fail Invalid { message: "Invalid XML declaration" } }
+    }
+    if stage == 0 { fail Invalid { message: "Missing XML version" } }
+}
+
+// The nearest declaration wins, including one on the element itself.
+// Unprefixed attributes never inherit a default namespace.
+priv fn namespace_uri(stack: [xml.Token], buf: [u8], prefix: [u8]) -> str fails { Invalid } {
+    if std.bytes.eq(prefix, "xml") { return XML_NS }
+    let key = "xmlns:${std.text.from_utf8_lossy(prefix)}"
+    let depth = stack.len
+    while depth > 0 {
+        depth -= 1
+        let .Some(binding) = stack[depth].attr_qualified(buf, key) else { continue }
+        return binding.value(buf)
+    }
+    fail Invalid { message: "Undeclared XLSX namespace prefix" }
+}
+
+priv fn check_namespace(mut part: Part, buf: [u8], tag: xml.Token) fails { Invalid } {
+    let prefix = tag.prefix(buf)
+    let depth = part.stack.len()
+    let inherited = depth > 1 && part.defaults[depth - 2]
+    let matches = inherited
+    if tag.attr_qualified(buf, "xmlns") is .Some(binding) {
+        let uri = binding.value(buf)
+        if uri == XML_NS || uri == "http://www.w3.org/2000/xmlns/" { fail Invalid { message: "Reserved XML namespace" } }
+        matches = uri == part.uri
+    }
+    part.defaults.push(matches)
+    if prefix.len > 0 { matches = namespace_uri(part.stack, buf, prefix)? == part.uri }
+    if matches { return }
+    // Excel also emits extension elements. Never interpret one as a
+    // spreadsheet element merely because its local name matches.
+    let name = std.text.from_utf8_lossy(tag.local(buf))
+    let reserved: Vec<str> = ["bookViews", "workbookView", "sheets", "sheet",
+        "dimension", "sheetData", "row", "c", "f", "v", "is", "si", "r", "t"]
+    if depth == 1 || part.uri != SHEET_NS || reserved.contains(name) {
+        fail Invalid { message: "Wrong XLSX element namespace" }
+    }
+}
+
+priv fn xml_boolean(value: str) -> bool {
+    value == "0" || value == "1" || value == "true" || value == "false"
+}
+
+// Check attributes where they affect the input schema. SpreadsheetML
+// permits extension attributes, but they cannot supply core fields.
+priv fn check_field(tag: xml.Token, a: xml.Attribute, buf: [u8], uri: str) fails { Invalid } {
+    if !uri.is_empty() {
+        if tag.named(buf, "Relationship") || tag.named(buf, "Default") || tag.named(buf, "Override") ||
+            (tag.named(buf, "workbookView") && a.named(buf, "activeTab")) ||
+            (tag.named(buf, "sheet") && (a.named(buf, "sheetId") || a.named(buf, "name") ||
+                (a.named(buf, "id") && uri != OFFICE_NS))) ||
+            ((tag.named(buf, "row") || tag.named(buf, "c")) && (a.named(buf, "r") || a.named(buf, "t") || a.named(buf, "s"))) {
+            fail Invalid { message: "Unexpected qualified XLSX attribute" }
+        }
+        return
+    }
+    // The two most frequent attributes are checked by the cell reader.
+    if tag.named(buf, "c") && (a.named(buf, "r") || a.named(buf, "t")) { return }
+    let name = std.text.from_utf8_lossy(a.local(buf))
+    let valid = if tag.named(buf, "Relationship") {
+        name == "Id" || name == "Type" || name == "Target" || name == "TargetMode"
+    } else if tag.named(buf, "Override") {
+        name == "PartName" || name == "ContentType"
+    } else if tag.named(buf, "Default") {
+        name == "Extension" || name == "ContentType"
+    } else if tag.named(buf, "bookViews") || tag.named(buf, "sheets") {
+        false
+    } else if tag.named(buf, "dimension") {
+        name == "ref"
+    } else if tag.named(buf, "workbookView") {
+        match name {
+            "visibility" => a.value(buf) == "visible" || a.value(buf) == "hidden" || a.value(buf) == "veryHidden",
+            "minimized" | "showHorizontalScroll" | "showVerticalScroll" | "showSheetTabs" |
+            "autoFilterDateGrouping" => xml_boolean(a.value(buf)),
+            "xWindow" | "yWindow" => (try std.num.parse_i64(a.value(buf))).ok().is_some(),
+            "windowWidth" | "windowHeight" | "tabRatio" | "firstSheet" | "activeTab" => {
+                let _ = xlsx_number(a.value(buf))?
+                true
+            },
+            _ => false
+        }
+    } else if tag.named(buf, "sheet") {
+        name == "sheetId" || name == "name" || (name == "state" &&
+            (a.value(buf) == "visible" || a.value(buf) == "hidden" || a.value(buf) == "veryHidden"))
+    } else if tag.named(buf, "c") || tag.named(buf, "row") {
+        match name {
+            "s" => xlsx_number(a.value(buf))? <= 4_294_967_295,
+            "cm" | "vm" => tag.named(buf, "c") && xlsx_number(a.value(buf))? <= 4_294_967_295,
+            "outlineLevel" => tag.named(buf, "row") && xlsx_number(a.value(buf))? <= 7,
+            "ph" => xml_boolean(a.value(buf)),
+            "hidden" | "customHeight" | "customFormat" | "collapsed" | "thickTop" | "thickBot" =>
+                tag.named(buf, "row") && xml_boolean(a.value(buf)),
+            "ht" => tag.named(buf, "row") && (try std.num.parse_f64(a.value(buf))).ok().is_some(),
+            "r" | "spans" => tag.named(buf, "row") && !a.raw_value(buf).is_empty(),
+            _ => false
+        }
+    } else {
+        !tag.named(buf, "sheetData") && !tag.named(buf, "v") && !tag.named(buf, "is") &&
+            !tag.named(buf, "Types") && !tag.named(buf, "Relationships")
+    }
+    if !valid { fail Invalid { message: "Invalid XLSX attribute $name" } }
+}
+
+// Shared strings and inline strings use the same rich text schema.
+// A plain value has one t. Formatted values use separate r/t runs.
+priv fn check_string_child(mut part: Part, buf: [u8], tag: xml.Token) fails { Invalid } {
+    let depth = part.stack.len()
+    if depth < 2 { return }
+    let parent = part.stack[depth - 2]
+    if parent.named(buf, "is") || parent.named(buf, "si") {
+        if tag.named(buf, "t") && !part.plain_text && !part.rich_runs { part.plain_text = true }
+        else if tag.named(buf, "r") && !part.plain_text {
+            part.rich_runs = true
+            part.run_text = false
+        } else if !tag.named(buf, "rPh") && !tag.named(buf, "phoneticPr") {
+            fail Invalid { message: "Invalid XLSX string child" }
+        }
+    } else if parent.named(buf, "r") {
+        if tag.named(buf, "t") && !part.run_text { part.run_text = true }
+        else if !tag.named(buf, "rPr") || part.run_text { fail Invalid { message: "Invalid XLSX rich text run" } }
+    } else if parent.named(buf, "t") {
+        fail Invalid { message: "Nested XLSX text" }
+    } else if tag.named(buf, "is") || tag.named(buf, "si") {
+        part.plain_text = false
+        part.rich_runs = false
+    }
+}
+
+priv fn Part.next(mut part: Part, buf: [u8]) -> Option<xml.Token> fails { Invalid, xml.Error } {
+    if part.empty {
+        part.empty = false
+        let .Some(tag) = (try part.stack.pop()).ok() else { fail Invalid { message: "Missing XLSX tag" } }
+        let _ = part.defaults.pop() ?? false
+        tag.kind = .EndTag
+        return .Some(tag)
+    }
+    loop {
+        let step = part.scanner.next()?
+        let .Token { token } = step else {
+            if !part.seen || !part.stack.is_empty() { fail Invalid { message: "Incomplete XLSX XML" } }
+            return .None
+        }
+        let body = token.content(buf)
+        if token.kind == .Comment { continue }
+        if token.kind == .Pi { check_pi(token, buf)?; continue }
+        if token.kind == .Declaration { fail Invalid { message: "Forbidden XLSX declaration" } }
+        if token.kind == .Text || token.kind == .Cdata {
+            if part.stack.is_empty() {
+                if token.kind == .Text && std.text.from_utf8_lossy(body).trim().is_empty() { continue }
+                fail Invalid { message: "Text outside XLSX root" }
+            }
+            if token.kind == .Text { check_entities(body)? }
+            let parent = part.stack[part.stack.len() - 1]
+            if !parent.named(buf, "v") && !parent.named(buf, "t") && !parent.named(buf, "f") &&
+                (parent.named(buf, part.root) || parent.named(buf, "sheetData") || parent.named(buf, "row") ||
+                parent.named(buf, "c") || parent.named(buf, "r") || parent.named(buf, "is") || parent.named(buf, "si") ||
+                parent.named(buf, "sheets") || parent.named(buf, "sheet") || parent.named(buf, "bookViews") ||
+                parent.named(buf, "workbookView")) && !std.text.from_utf8_lossy(body).trim().is_empty() {
+                fail Invalid { message: "Unexpected XLSX text" }
+            }
+        } else if token.kind == .EndTag {
+            let _ = part.defaults.pop() ?? false
+            let .Some(open) = (try part.stack.pop()).ok() else { fail Invalid { message: "Unexpected XLSX closing tag" } }
+            if !std.bytes.eq(open.qualified(buf), token.qualified(buf)) {
+                fail Invalid { message: "Mismatched XLSX tags" }
+            }
+        } else {
+            if part.stack.is_empty() {
+                if part.seen || !token.named(buf, part.root) { fail Invalid { message: "Invalid XLSX root" } }
+                part.seen = true
+            }
+            if part.stack.len() >= 128 { fail Invalid { message: "Excessive XLSX nesting" } }
+            part.stack.push(token)
+            check_namespace(mut part, buf, token)?
+            check_string_child(mut part, buf, token)?
+            let expanded = Vec.new<str>()
+            let attrs = token.attrs(buf)
+            loop {
+                let .Some(attr) = attrs.next(buf) else { break }
+                check_entities(attr.raw_value(buf))?
+                let prefix = attr.prefix(buf)
+                if std.bytes.eq(prefix, b"xmlns") {
+                    let uri = attr.value(buf)
+                    if uri.is_empty() || attr.named(buf, "xmlns") || uri == "http://www.w3.org/2000/xmlns/" ||
+                        (attr.named(buf, "xml") != (uri == XML_NS)) {
+                        fail Invalid { message: "Invalid XLSX namespace" }
+                    }
+                } else if prefix.len > 0 {
+                    let uri = namespace_uri(part.stack, buf, prefix)?
+                    let key = "$uri:${std.text.from_utf8_lossy(attr.local(buf))}"
+                    if expanded.contains(key) { fail Invalid { message: "Duplicate expanded XML attribute" } }
+                    expanded.push(key)
+                    check_field(token, attr, buf, uri)?
+                } else if !attr.named(buf, "xmlns") {
+                    check_field(token, attr, buf, "")?
+                }
+            }
+            part.empty = token.kind == .EmptyTag
+        }
+        return .Some(token)
+    }
+}
+
+priv fn attribute(tag: xml.Token, buf: [u8], name: str) -> str {
+    let .Some(a) = tag.attr_qualified(buf, name) else { return "" }
+    a.value(buf)
+}
+
+priv fn xlsx_number(value: str) -> u64 fails { Invalid } {
+    try { std.num.parse_u64(value.trim())? } catch {
+        _ => { fail Invalid { message: "Invalid XLSX index" } }
+    }
+}
+
+priv fn required_attribute(t: xml.Token, buf: [u8], name: str) -> str fails { Invalid } {
+    let value = attribute(t, buf, name)
+    if value.trim().is_empty() { fail Invalid { message: "Missing XLSX attribute $name" } }
+    value
+}
+
+// Package manifests and relationship lists contain only flat records.
+priv fn entry_tag(t: xml.Token, buf: [u8], depth: u64) -> bool fails { Invalid } {
+    if t.kind == .EndTag { return false }
+    if t.kind == .Text || t.kind == .Cdata {
+        if !xml.decode(t.content(buf)).trim().is_empty() { fail Invalid { message: "Unexpected XLSX text" } }
+        return false
+    }
+    if depth > 2 { fail Invalid { message: "Unexpected nested XLSX entry" } }
+    depth == 2
+}
+
+// Validate the entire manifest, including markup after the workbook entry.
+priv fn workbook_manifest(buf: [u8]) -> str fails { Invalid, xml.Error } {
+    let part = new_part(buf, "Types")
+    let found = false
+    let shared = ""
+    loop {
+        let .Some(t) = part.next(buf)? else { break }
+        if !entry_tag(t, buf, part.stack.len())? { continue }
+        let mime = required_attribute(t, buf, "ContentType")?
+        if t.named(buf, "Default") {
+            let _ = required_attribute(t, buf, "Extension")?
+            continue
+        }
+        if !t.named(buf, "Override") { fail Invalid { message: "Invalid manifest entry" } }
+        let path = required_attribute(t, buf, "PartName")?
+        if mime == "application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml" {
+            if !path.starts_with("/") || !shared.is_empty() { fail Invalid { message: "Invalid shared strings part" } }
+            shared = path[1..].clone()
+        }
+        if path != "/xl/workbook.xml" { continue }
+        if found || mime != "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml" {
+            fail Invalid { message: "Invalid XLSX workbook declaration" }
+        }
+        found = true
+    }
+    if !found { fail Invalid { message: "Missing XLSX workbook declaration" } }
+    shared
+}
+
+priv struct Workbook {
+    active: str
+    ids: Vec<str>
+}
+
+priv fn workbook_sheets(buf: [u8]) -> Workbook fails { Invalid, xml.Error } {
+    let part = new_part(buf, "workbook")
+    let active = 0u64
+    let seen_views = false
+    let seen_sheets = false
+    let seen_view = false
+    let sheets = Vec.new<str>()
+    let numbers = Map.new<u64,bool>()
+    let references = Map.new<str,bool>()
+    loop {
+        let .Some(t) = part.next(buf)? else { break }
+        if t.kind != .StartTag && t.kind != .EmptyTag { continue }
+        let depth = part.stack.len()
+        if t.named(buf, "bookViews") {
+            if depth != 2 || seen_views || seen_sheets { fail Invalid { message: "Invalid workbook view list" } }
+            seen_views = true
+            continue
+        }
+        if t.named(buf, "sheets") {
+            if depth != 2 || seen_sheets { fail Invalid { message: "Invalid worksheet list" } }
+            seen_sheets = true
+            continue
+        }
+        let in_views = depth == 3 && part.stack[1].named(buf, "bookViews")
+        let in_sheets = depth == 3 && part.stack[1].named(buf, "sheets")
+        if in_views != t.named(buf, "workbookView") || in_sheets != t.named(buf, "sheet") {
+            fail Invalid { message: "Unexpected workbook metadata element" }
+        }
+        if depth == 4 && (part.stack[2].named(buf, "sheet") ||
+            (part.stack[2].named(buf, "workbookView") && !t.named(buf, "extLst"))) {
+            fail Invalid { message: "Invalid workbook metadata child" }
+        }
+        if in_views {
+            if t.attr_qualified(buf, "activeTab") is .Some(tab) {
+                let index = xlsx_number(tab.value(buf))?
+                if !seen_view { active = index }
+            }
+            seen_view = true
+        }
+        if in_sheets {
+            let _ = required_attribute(t, buf, "name")?
+            let number = xlsx_number(required_attribute(t, buf, "sheetId")?)?
+            if number == 0 || number > 4_294_967_295 || numbers.contains(number) {
+                fail Invalid { message: "Invalid worksheet id" }
+            }
+            numbers.insert(number, true)
+            let attrs = t.attrs(buf)
+            let id = ""
+            loop {
+                let .Some(a) = attrs.next(buf) else { break }
+                if a.named(buf, "id") && a.prefix(buf).len > 0 && !std.bytes.eq(a.prefix(buf), "xmlns") &&
+                    namespace_uri(part.stack, buf, a.prefix(buf))? == OFFICE_NS {
+                    if !id.is_empty() { fail Invalid { message: "Duplicate sheet id" } }
+                    id = a.value(buf)
+                }
+            }
+            if id.trim().is_empty() || references.contains(id) { fail Invalid { message: "Invalid sheet relationship id" } }
+            references.insert(id.clone(), true)
+            sheets.push(id)
+        }
+    }
+    if seen_views && !seen_view { fail Invalid { message: "Empty workbook view list" } }
+    if active >= sheets.len() { fail Invalid { message: "Missing active sheet" } }
+    Workbook { active: sheets[active].clone(), ids: sheets }
+}
+
+priv fn sheet_paths(buf: [u8]) -> (Map<str,str>, str) fails { Invalid, xml.Error } {
+    let part = new_part(buf, "Relationships")
+    let paths = Map.new<str,str>()
+    let strings = ""
+    let ids = Map.new<str,bool>()
+    loop {
+        let .Some(t) = part.next(buf)? else { break }
+        if !entry_tag(t, buf, part.stack.len())? { continue }
+        if !t.named(buf, "Relationship") { fail Invalid { message: "Invalid relationship entry" } }
+        let id = required_attribute(t, buf, "Id")?
+        let kind = required_attribute(t, buf, "Type")?
+        let target = required_attribute(t, buf, "Target")?
+        let mode = attribute(t, buf, "TargetMode")
+        if ids.contains(id) { fail Invalid { message: "Duplicate relationship id" } }
+        ids.insert(id.clone(), true)
+        if t.attr_qualified(buf, "TargetMode").is_some() && mode != "Internal" && mode != "External" {
+            fail Invalid { message: "Invalid relationship target mode" }
+        }
+        if kind != "$OFFICE_NS/worksheet" && kind != "$OFFICE_NS/sharedStrings" { continue }
+        let path = if target.starts_with("/") { target[1..].clone() } else { "xl/$target" }
+        if !safe_path(path) || mode == "External" { fail Invalid { message: "Unsafe XLSX relationship" } }
+        if kind == "$OFFICE_NS/worksheet" { paths.insert(id, path) }
+        else {
+            if !strings.is_empty() { fail Invalid { message: "Duplicate shared strings relationship" } }
+            strings = path
+        }
+    }
+    if paths.is_empty() { fail Invalid { message: "Missing worksheet relationship" } }
+    (paths, strings)
+}
+
+// Only direct text and rich-text runs belong to the string. Phonetic
+// annotations also contain <t> but must not change the spelling.
+priv fn rich_text(stack: [xml.Token], buf: [u8], base: u64) -> bool {
+    let n = stack.len
+    (n == base + 1 || (n == base + 2 && stack[base].named(buf, "r"))) &&
+        stack[n - 1].named(buf, "t")
+}
+
+priv fn append_text(mut value: std.bytes.Bytes, t: xml.Token, buf: [u8]) fails { Invalid } {
+    if t.kind == .Cdata { value.push_bytes(t.content(buf)) }
+    else { xml.decode_into(t.content(buf), mut value) }
+    if value.view_of().len > 131_072 { fail Invalid { message: "Oversized XLSX cell" } }
+}
+
+priv fn shared_strings(buf: [u8]) -> Vec<str> fails { Invalid, xml.Error } {
+    let part = new_part(buf, "sst")
+    let strings = Vec.new<str>()
+    let value = std.bytes.Bytes.new()
+    loop {
+        let .Some(t) = part.next(buf)? else { break }
+        if t.kind == .StartTag || t.kind == .EmptyTag {
+            let depth = part.stack.len()
+            // Only direct si children contribute indexes, including empty items.
+            if (t.named(buf, "si") && depth != 2) ||
+                (depth == 2 && !t.named(buf, "si") && !t.named(buf, "extLst")) {
+                fail Invalid { message: "Misplaced shared string item" }
+            }
+        }
+        if t.kind == .EndTag && part.stack.len() == 1 && t.named(buf, "si") {
+            if strings.len() >= 1_048_576 { fail Invalid { message: "Too many shared strings" } }
+            strings.push(std.text.from_utf8_lossy(value.view_of()))
+            value.clear()
+        } else if (t.kind == .Text || t.kind == .Cdata) && rich_text(part.stack, buf, 2) &&
+            part.stack[1].named(buf, "si") {
+            append_text(mut value, t, buf)?
+        }
+    }
+    strings
+}
+
+priv fn cell_reference(ref: [u8]) -> (u64, u64) fails { Invalid } {
+    let col = 0u64
+    let i = 0u64
+    while i < ref.len && ref[i] >= 'A' && ref[i] <= 'Z' {
+        col = col * 26 + (ref[i] - 'A').to_u64() + 1
+        if col > 16384 { fail Invalid { message: "Invalid XLSX column" } }
+        i += 1
+    }
+    if col == 0 || i == ref.len { fail Invalid { message: "Invalid XLSX reference" } }
+    let number = 0u64
+    for j in i..ref.len {
+        if ref[j] < '0' || ref[j] > '9' { fail Invalid { message: "Invalid XLSX reference" } }
+        number = number * 10 + (ref[j] - '0').to_u64()
+        if number > 1_048_576 { fail Invalid { message: "Invalid XLSX cell row" } }
+    }
+    if number == 0 { fail Invalid { message: "Invalid XLSX cell row" } }
+    (col, number)
+}
+
+// Omitted dimensions leave the entire worksheet available. Empty rows
+// and formatting-only cells need not be inside the populated range.
+@derive(Copy)
+priv struct SheetBounds {
+    left: u64 = 1
+    top: u64 = 1
+    right: u64 = 16384
+    bottom: u64 = 1_048_576
+}
+
+priv fn sheet_bounds(t: xml.Token, buf: [u8]) -> SheetBounds fails { Invalid } {
+    let value = required_attribute(t, buf, "ref")?
+    let ref: [u8] = value
+    for i in 0..ref.len {
+        if ref[i] != ':' { continue }
+        let (left, top) = cell_reference(ref[0..i])?
+        let (right, bottom) = cell_reference(ref[i + 1..])?
+        if left > right || top > bottom { fail Invalid { message: "Inverted XLSX dimension" } }
+        return SheetBounds { left, top, right, bottom }
+    }
+    let (left, top) = cell_reference(ref)?
+    SheetBounds { left, top, right: left, bottom: top }
+}
+
+priv fn cell_column(t: xml.Token, buf: [u8], previous: u64, row: u64) -> u64 fails { Invalid } {
+    let .Some(attr) = t.attr_qualified(buf, "r") else { return previous + 1 }
+    let decoded = attr.value(buf)
+    let (col, number) = cell_reference(decoded)?
+    if number != row || col <= previous { fail Invalid { message: "Inconsistent XLSX reference" } }
+    col
+}
+
+// Validate payload ancestry before ignoring unrelated worksheet metadata.
+// Each parent has already passed its own check when its start tag was read.
+priv fn check_payload(stack: [xml.Token], t: xml.Token, buf: [u8]) fails { Invalid } {
+    let depth = stack.len
+    let valid = if t.named(buf, "row") {
+        depth == 3 && stack[1].named(buf, "sheetData")
+    } else if t.named(buf, "c") {
+        depth == 4 && stack[2].named(buf, "row")
+    } else if t.named(buf, "v") || t.named(buf, "f") || t.named(buf, "is") {
+        depth == 5 && stack[3].named(buf, "c")
+    } else if t.named(buf, "t") {
+        (depth == 6 && stack[4].named(buf, "is")) ||
+            (depth == 7 && stack[4].named(buf, "is") &&
+                (stack[5].named(buf, "r") || stack[5].named(buf, "rPh")))
+    } else { !t.named(buf, "si") }
+    if !valid { fail Invalid { message: "Misplaced worksheet payload" } }
+}
+
+priv fn worksheet(buf: [u8], strings: [str]) -> Vec<SourceRow> fails { Invalid, xml.Error } {
+    let part = new_part(buf, "worksheet")
+    let rows = Vec.new<SourceRow>()
+    let row = SourceRow { word: "", tag: "", frequency: "" }
+    let number = 0u64
+    let column = 0u64
+    let kind = ""
+    let value = std.bytes.Bytes.new()
+    let total = 0u64
+    let bounds = SheetBounds {}
+    let seen_dimension = false
+    let seen_data = false
+    let seen_value = false
+    let seen_formula = false
+    loop {
+        let .Some(t) = part.next(buf)? else { break }
+        let depth = part.stack.len()
+        if t.named(buf, "dimension") && t.kind != .EndTag {
+            if depth != 2 || seen_dimension || seen_data { fail Invalid { message: "Invalid worksheet dimension" } }
+            seen_dimension = true
+            bounds = sheet_bounds(t, buf)?
+        }
+        if t.named(buf, "sheetData") && t.kind != .EndTag {
+            if depth != 2 || seen_data { fail Invalid { message: "Invalid XLSX sheetData" } }
+            seen_data = true
+        }
+        if t.kind == .StartTag || t.kind == .EmptyTag { check_payload(part.stack, t, buf)? }
+        if depth < 2 || !part.stack[1].named(buf, "sheetData") { continue }
+        if depth == 2 && t.kind == .EndTag && t.named(buf, "row") {
+            if number > 1 && !row.word.is_empty() && !row.frequency.is_empty() {
+                rows.push(move row)
+            }
+            row = SourceRow { word: "", tag: "", frequency: "" }
+            continue
+        }
+        if depth < 3 { continue }
+        if !part.stack[2].named(buf, "row") { fail Invalid { message: "Expected row in sheetData" } }
+        if depth == 4 && !part.stack[3].named(buf, "c") && !part.stack[3].named(buf, "extLst") {
+            fail Invalid { message: "Expected cell in worksheet row" }
+        }
+        if depth == 3 && t.named(buf, "row") {
+            let next = if t.attr_qualified(buf, "r") is .Some(index) { xlsx_number(index.value(buf))? } else { number + 1 }
+            if next <= number || next > 1_048_576 { fail Invalid { message: "Invalid XLSX row" } }
+            number = next
+            column = 0
+        } else if depth == 4 && t.named(buf, "c") && t.kind != .EndTag {
+            column = cell_column(t, buf, column, number)?
+            if column > 16384 { fail Invalid { message: "Too many worksheet columns" } }
+            kind = if t.attr_qualified(buf, "t") is .Some(a) { a.value(buf) } else { "n" }
+            match kind {
+                "n" | "b" | "d" | "e" | "s" | "str" | "inlineStr" => {},
+                _ => { fail Invalid { message: "Unknown XLSX cell type" } }
+            }
+            seen_value = false
+            seen_formula = false
+            value.clear()
+        } else if depth == 5 && part.stack[3].named(buf, "c") && (t.kind == .StartTag || t.kind == .EmptyTag) {
+            if t.named(buf, "f") {
+                if seen_formula || seen_value { fail Invalid { message: "Unexpected cell formula" } }
+                seen_formula = true
+            } else if t.named(buf, "is") || t.named(buf, "v") {
+                if seen_value || t.named(buf, "is") != (kind == "inlineStr") {
+                    fail Invalid { message: "Unexpected cell value" }
+                }
+                seen_value = true
+            } else if !t.named(buf, "extLst") { fail Invalid { message: "Unexpected cell child" } }
+        } else if depth > 5 && (part.stack[4].named(buf, "v") || part.stack[4].named(buf, "f")) {
+            fail Invalid { message: "Nested XLSX scalar" }
+        } else {
+            if depth == 3 && t.kind == .EndTag && t.named(buf, "c") {
+                let text = std.text.from_utf8_lossy(value.view_of())
+                if (seen_formula || !text.is_empty()) && (number < bounds.top || number > bounds.bottom ||
+                    column < bounds.left || column > bounds.right) {
+                    fail Invalid { message: "Populated cell outside worksheet dimension" }
+                }
+                if kind == "n" && !text.is_empty() {
+                    let numeric = try { std.num.parse_f64(text.trim())? } catch {
+                        _ => { fail Invalid { message: "Invalid XLSX numeric cell" } }
+                    }
+                    if !std.f64.is_finite(numeric) { fail Invalid { message: "Nonfinite XLSX numeric cell" } }
+                }
+                if kind == "s" && !text.is_empty() {
+                    let index = xlsx_number(text)?
+                    if index >= strings.len { fail Invalid { message: "Unknown XLSX shared string" } }
+                    if column != 1 && column != 10 && column != 15 { continue }
+                    text = strings[index].clone()
+                }
+                if kind == "b" && !text.is_empty() && text != "0" && text != "1" {
+                    fail Invalid { message: "Invalid XLSX boolean" }
+                }
+                if column != 1 && column != 10 && column != 15 { continue }
+                if kind == "d" { fail Invalid { message: "Date in SUBTLEX source field" } }
+                if kind == "e" {
+                    // SUBTLEX-US uses #N/A for absent tags. Leave the
+                    // field empty so missing spellings and scores skip rows.
+                    match text {
+                        "#N/A" | "#DIV/0!" | "#VALUE!" | "#REF!" | "#NAME?" | "#NUM!" | "#NULL!" => continue,
+                        _ => { fail Invalid { message: "Invalid SUBTLEX error cell" } }
+                    }
+                }
+                total += text.len()
+                if total > 134_217_728 || rows.len() >= 1_048_576 {
+                    fail Invalid { message: "Oversized worksheet" }
+                }
+                if column == 1 { row.word = text }
+                else if column == 10 { row.tag = text }
+                else { row.frequency = text }
+            } else if (t.kind == .Text || t.kind == .Cdata) && depth >= 5 && part.stack[3].named(buf, "c") {
+                if (depth == 5 && part.stack[4].named(buf, "v")) ||
+                    (part.stack[4].named(buf, "is") && rich_text(part.stack, buf, 5)) {
+                    append_text(mut value, t, buf)?
+                }
+            }
+        }
+    }
+    if !seen_data { fail Invalid { message: "Missing XLSX sheetData" } }
+    rows
+}
+
+fn Members.xml_part(parts: Members, path: str) -> [u8] fails { Invalid } {
+    let bytes = parts.member(path)?
+    if bytes.len >= 3 && std.bytes.eq(bytes[0..3], b"\xef\xbb\xbf") { return bytes[3..] }
+    bytes
+}
+
+priv fn us_rows(data: [u8]) -> Vec<SourceRow> fails { Invalid } {
+    let parts = archive_members(data)?
+    try {
+        let declared = workbook_manifest(parts.xml_part("[Content_Types].xml")?)?
+        let book = workbook_sheets(parts.xml_part("xl/workbook.xml")?)?
+        let (paths, shared) = sheet_paths(parts.xml_part("xl/_rels/workbook.xml.rels")?)?
+        if paths.len() != book.ids.len() { fail Invalid { message: "Unmatched worksheet relationships" } }
+        let sheet = ""
+        for id in book.ids {
+            let .Some(path) = paths.lookup(id) else { fail Invalid { message: "Missing worksheet relationship" } }
+            if !parts.index.contains(path) { fail Invalid { message: "Missing worksheet target" } }
+            if id == book.active { sheet = path.clone() }
+        }
+        // Only the manifest selects a string table. A relationship or
+        // conventional filename alone cannot establish the index mapping.
+        if !shared.is_empty() && declared != shared {
+            fail Invalid { message: "Missing or conflicting shared strings declaration" }
+        }
+        let strings = Vec.new<str>()
+        if !declared.is_empty() { strings = shared_strings(parts.xml_part(declared)?)? }
+        worksheet(parts.xml_part(sheet)?, strings)?
+    } catch {
+        _ => { fail Invalid { message: "Invalid XLSX workbook" } }
+    }
+}
+
+test "Read sparse active worksheet with shared, inline and cached values" {
+    let book = zip.Archive.new()
+    book.put("xl/workbook.xml", b"<workbook xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main' xmlns:r='http://schemas.openxmlformats.org/officeDocument/2006/relationships'><bookViews><workbookView activeTab='1'/></bookViews><sheets><sheet name='first' sheetId='1' r:id='first'/><sheet name='chosen' sheetId='2' r:id='chosen'/></sheets></workbook>", .Stored)?
+    book.put("xl/_rels/workbook.xml.rels", b"<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'><Relationship Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet' Id='chosen' Target='/xl/worksheets/custom.xml'/><Relationship Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet' Id='first' Target='worksheets/other.xml'/><Relationship Id='strings' Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings' Target='sharedStrings.xml'/></Relationships>", .Stored)?
+    book.put("xl/worksheets/other.xml", b"<worksheet xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'><sheetData/></worksheet>", .Stored)?
+    book.put("xl/sharedStrings.xml", b"<sst xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'><si><r><t>ma</t></r><r><t>&apos;am</t></r><rPh><t>ignore</t></rPh></si></sst>", .Stored)?
+    book.put("xl/worksheets/custom.xml", b"<worksheet xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'><sheetData><row r='4'><c r='A&#52;' t='s'><v>0</v></c><c r='J4' t='inlineStr'><is><t>Noun</t></is></c><c r='O4'><f>ignored</f><v>4.5</v></c></row></sheetData></worksheet>", .Deflated)?
+    assert (try us_rows(book.to_bytes())).err().is_some()
+    for manifest in [
+        "<Types/>",
+        "<Types xmlns='http://schemas.openxmlformats.org/package/2006/content-types'><Override PartName='/xl/workbook.xml' ContentType='application/xml'/></Types>",
+        "<Types xmlns='http://schemas.openxmlformats.org/package/2006/content-types'><Override PartName='/other.xml' ContentType='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml'/></Types>",
+        "<Types xmlns='http://schemas.openxmlformats.org/package/2006/content-types'><Override PartName='/xl/workbook.xml' ContentType='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml'/></Wrong>"
+    ] {
+        book.put("[Content_Types].xml", manifest, .Stored)?
+        assert (try us_rows(book.to_bytes())).err().is_some()
+    }
+    book.put("[Content_Types].xml", b"<Types xmlns='http://schemas.openxmlformats.org/package/2006/content-types'><Override PartName='/xl/workbook.xml' ContentType='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml'/></Types>", .Stored)?
+    assert (try us_rows(book.to_bytes())).err().is_some()
+    book.put("[Content_Types].xml", b"<Types xmlns='http://schemas.openxmlformats.org/package/2006/content-types'><Override PartName='/xl/workbook.xml' ContentType='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml'/><Override PartName='/xl/sharedStrings.xml' ContentType='application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml'/></Types>", .Stored)?
+    let rows = us_rows(book.to_bytes())?
+    assert rows.len() == 1
+    assert rows[0].word == "ma'am" && rows[0].tag == "Noun" && rows[0].frequency == "4.5"
+    let active = "<Relationship Type='$OFFICE_NS/worksheet' Id='chosen' Target='worksheets/custom.xml'/>"
+    let inactive = "<Relationship Type='$OFFICE_NS/worksheet' Id='first' Target='worksheets/other.xml'/>"
+    let missing = "<Relationship Type='$OFFICE_NS/sharedStrings' Id='strings' Target='missing.xml'/>"
+    for extra in ["", "$inactive$missing", "$inactive$inactive"] {
+        let rels = "<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>$active$extra</Relationships>"
+        book.put("xl/_rels/workbook.xml.rels", rels, .Stored)?
+        assert (try us_rows(book.to_bytes())).err().is_some()
+    }
+    book.put("xl/_rels/workbook.xml.rels", "<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>$active$inactive</Relationships>", .Stored)?
+    assert book.remove("xl/worksheets/other.xml")
+    assert (try us_rows(book.to_bytes())).err().is_some()
+}
+
+test "Reject malformed XML, declarations, unknown entities and invalid indices" {
+    for data in [
+        "<sst xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'></wrong>", "<sst xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'><si></sst>", "<sst xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'/><sst xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'/>", "<wrong/>", "<sst xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'>",
+        "<!DOCTYPE sst SYSTEM 'file:///bad'><sst xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'/>", "<sst xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'><si><t>&xxe;</t></si></sst>",
+        "<sst xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'><si><t>&#0;</t></si></sst>", "<sst xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main' x='&bad;'/>", "text<sst xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'/>"
+    ] {
+        assert try { let _ = shared_strings(data)?; false } catch { Invalid { .. } => true, _ => ? }
+    }
+    assert try { let _ = workbook_sheets(b"<workbook xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main' xmlns:r='http://schemas.openxmlformats.org/officeDocument/2006/relationships'><bookViews><workbookView activeTab='2'/></bookViews><sheets><sheet name='first' sheetId='1' r:id='first'/></sheets></workbook>")?; false } catch { Invalid { .. } => true, _ => ? }
+    assert try { let _ = sheet_paths(b"<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'><Relationship Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet' Id='a' Target='../../bad'/></Relationships>")?; false } catch { Invalid { .. } => true, _ => ? }
+    assert try { let _ = worksheet(b"<worksheet xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'><sheetData><row r='2'><c r='A2' t='s'><v>1</v></c></row></sheetData></worksheet>", [])?; false } catch { Invalid { .. } => true, _ => ? }
+}
+
+test "Skip the header and uncached formulas, retain sparse rows without tags" {
+    let rows = worksheet(b"<worksheet xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'><sheetData><row><c r='A1' t='str'><v>header</v></c><c r='O1'><v>5</v></c></row><row><c r='A2' t='str'><v>dog</v></c><c r='O2'><f>1+1</f></c></row><row r='9'><c r='A9' t='inlineStr'><is><r><t>c</t></r><r><t>&#97;t</t></r></is></c><c r='O9'><v>4.2</v></c></row></sheetData></worksheet>", [])?
+    assert rows.len() == 1
+    assert rows[0].word == "cat" && rows[0].tag == "" && rows[0].frequency == "4.2"
+}
+
+test "Limit XLSX nesting before building an unbounded stack" {
+    let data = std.bytes.Bytes.new()
+    data.push_bytes(b"<sst xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'>")
+    for _ in 0..128 { data.push_bytes(b"<r>") }
+    for _ in 0..128 { data.push_bytes(b"</r>") }
+    data.push_bytes(b"</sst>")
+    assert try { let _ = shared_strings(data.view_of())?; false } catch { Invalid { .. } => true, _ => ? }
+}
+
+test "Require exactly one worksheet sheetData element" {
+    for data in ["<worksheet xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'/>", "<worksheet xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'><sheetData/><sheetData/></worksheet>"] {
+        assert try { let _ = worksheet(data, [])?; false } catch { Invalid { .. } => true, _ => ? }
+    }
+    assert worksheet(b"<worksheet xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'><sheetData/></worksheet>", [])?.is_empty()
+}
+
+test "Only the first workbook view sets the active sheet" {
+    for first in ["<workbookView/>", "<workbookView activeTab='0'/>"] {
+        let data = "<workbook xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main' xmlns:r='http://schemas.openxmlformats.org/officeDocument/2006/relationships'><bookViews>${first}<workbookView activeTab='1'/></bookViews><sheets><sheet name='one' sheetId='3' r:id='one'/><sheet name='two' sheetId='4' r:id='two'/></sheets></workbook>"
+        assert workbook_sheets(data)?.active == "one"
+    }
+}
+
+test "XLSX prefixes must be bound on the element or an ancestor" {
+    for data in [
+        "<worksheet xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'><sheetData><row><bad:c r='A4'/></row></sheetData></worksheet>",
+        "<worksheet xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'><sheetData bad:attr='1'/></worksheet>",
+        "<worksheet xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'><other xmlns:p='urn:test'/><p:sheetData/></worksheet>",
+        "<worksheet xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main' xmlns:p=''><p:sheetData/></worksheet>"
+    ] {
+        assert try { let _ = worksheet(data, [])?; false } catch { Invalid { .. } => true, _ => ? }
+    }
+    let data = b"<x:worksheet xmlns:x='http://schemas.openxmlformats.org/spreadsheetml/2006/main'><x:sheetData p:attr='1' xmlns:p='urn:test' xml:space='preserve'/></x:worksheet>"
+    assert worksheet(data, [])?.is_empty()
+}
+
+test "XLSX XML declarations are optional, first, and ordered" {
+    let root = "<sst xmlns='$SHEET_NS'/>"
+    for prefix in ["<?xml version='1.0'?>", "<?xml version = '1.0' encoding='UTF-8' standalone='yes'?>", "<?xml-stylesheet href='unused'?>"] {
+        assert shared_strings("$prefix$root")?.is_empty()
+    }
+    for data in [
+        "<?xml garbage?>$root", "<?XML version='1.0'?>$root", " <?xml version='1.0'?>$root",
+        "<?xml version='1.0' version='1.0'?>$root", "<?xml encoding='utf-8' version='1.0'?>$root",
+        "<?xml version='1.0' standalone='maybe'?>$root", "$root<?xml version='1.0'?>",
+        "<sst xmlns='$SHEET_NS'><?xml version='1.0'?></sst>"
+    ] {
+        let result: Option<Vec<str>> = try shared_strings(data)
+        assert !result.is_some()
+    }
+}
+
+test "Require full manifest entries even after workbook declaration" {
+    let start = "<Types xmlns='http://schemas.openxmlformats.org/package/2006/content-types'><Override PartName='/xl/workbook.xml' ContentType='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml'/>"
+    for entry in ["<Override/>", "<Override PartName='/other'/>", "<Default/>", "<Default Extension='xml'/>", "<Default ContentType='application/xml'/>"] {
+        assert try { let _ = workbook_manifest("$start$entry</Types>")?; false } catch { Invalid { .. } => true, _ => ? }
+    }
+}
+
+test "Resolve sheet id in scope and validate all worksheet relationships" {
+    let start = "<workbook xmlns='$SHEET_NS' xmlns:q='$OFFICE_NS'><sheets>"
+    let end = "</sheets></workbook>"
+    assert workbook_sheets("$start<sheet name='One' sheetId='1' q:id='one'/>$end")?.active == "one"
+    for sheet in ["<sheet id='x'/>", "<sheet xmlns:q='urn:wrong' q:id='x'/>", "<sheet xmlns='' q:id='x'/>"] {
+        assert try { let _ = workbook_sheets("$start$sheet$end")?; false } catch { Invalid { .. } => true, _ => ? }
+    }
+    let rels = "<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>"
+    let valid = "<Relationship Id='one' Type='$OFFICE_NS/worksheet' Target='sheet.xml'/>"
+    for entries in [
+        "<Relationship Id='one' Other='$OFFICE_NS/worksheet' Target='sheet.xml'/>",
+        "<Relationship Id='one' Type='urn:wrong/worksheet' Target='sheet.xml'/>",
+        "$valid<Relationship/>", "$valid<Relationship Id='two' Type='other'/>", "$valid$valid"
+    ] {
+        assert try { let _ = sheet_paths("$rels$entries</Relationships>")?; false } catch { Invalid { .. } => true, _ => ? }
+    }
+}
+
+test "Reject foreign spreadsheet names at any consumed worksheet depth" {
+    for data in [
+        "<worksheet xmlns='urn:other'><sheetData/></worksheet>",
+        "<worksheet xmlns='$SHEET_NS'><sheetData xmlns=''/></worksheet>",
+        "<worksheet xmlns='$SHEET_NS'><sheetData><row xmlns='urn:other'/></sheetData></worksheet>",
+        "<worksheet xmlns='$SHEET_NS' xmlns:q='urn:other'><sheetData><row><q:c/></row></sheetData></worksheet>"
+    ] {
+        assert try { let _ = worksheet(data, [])?; false } catch { Invalid { .. } => true, _ => ? }
+    }
+}
+
+test "Reject invalid numeric values and malformed row structure" {
+    for content in ["<cell/>", "<row><bad/></row>", "<row><c r='O2' t='n'><v>junk</v></c></row>"] {
+        let data = "<worksheet xmlns='$SHEET_NS'><sheetData>$content</sheetData></worksheet>"
+        assert try { let _ = worksheet(data, [])?; false } catch { Invalid { .. } => true, _ => ? }
+    }
+}
+
+test "Reject mistyped or ambiguous workbook metadata" {
+    for view in ["activeTab=''", "activeTab='1.5'", "xmlns:q='urn:q' q:activeTab='0'"] {
+        let data = "<workbook xmlns='$SHEET_NS' xmlns:r='$OFFICE_NS'><bookViews><workbookView $view/></bookViews><sheets><sheet name='a' sheetId='1' r:id='a'/></sheets></workbook>"
+        assert try { let _ = workbook_sheets(data)?; false } catch { Invalid { .. } => true, _ => ? }
+    }
+    for attrs in ["sheetId='bad' r:id='b'", "sheetId='1' r:id='b'", "sheetId='2' r:id='a'"] {
+        let data = "<workbook xmlns='$SHEET_NS' xmlns:r='$OFFICE_NS'><sheets><sheet name='a' sheetId='1' r:id='a'/><sheet name='b' $attrs/></sheets></workbook>"
+        assert try { let _ = workbook_sheets(data)?; false } catch { Invalid { .. } => true, _ => ? }
+    }
+    for extra in ["Unknown='junk'", "TargetMode=''", "TargetMode='bad'"] {
+        let data = "<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'><Relationship Id='a' Type='$OFFICE_NS/worksheet' Target='a.xml' $extra/></Relationships>"
+        assert try { let _ = sheet_paths(data)?; false } catch { Invalid { .. } => true, _ => ? }
+    }
+}
+
+test "Reject inconsistent worksheet structure and ambiguous cell values" {
+    for body in [
+        "<dimension ref='A4:O0'/><sheetData/>", "<sheetData>garbage</sheetData>",
+        "<sheetData xmlns:a='urn:x' xmlns:b='urn:x' a:x='1' b:x='2'/>",
+        "<sheetData><row xmlns:a='urn:x' a:r='4'/></sheetData>",
+        "<sheetData><row r=''/></sheetData>", "<sheetData><row r='1'/><row r='1'/></sheetData>"
+    ] {
+        assert try { let _ = worksheet("<worksheet xmlns='$SHEET_NS'>$body</worksheet>", [])?; false } catch { Invalid { .. } => true, _ => ? }
+    }
+    for cell in [
+        "<c r='O0'/>", "<c r='O3'/>", "<c r='A2'/><c r='A2'/>", "<c t='bogus'/>",
+        "<c><v>4</v><v>5</v></c>", "<c t='inlineStr'><is/><is/></c>", "<c><is/></c>",
+        "<c t='inlineStr'><is><t>a</t><t>b</t></is></c>", "<c t='inlineStr'><is><unknown/></is></c>",
+        "<c t='inlineStr'><v>5</v></c>", "<c><v>4</v><unknown/></c>", "<c>junk</c>"
+    ] {
+        let data = "<worksheet xmlns='$SHEET_NS'><sheetData><row r='2'>$cell</row></sheetData></worksheet>"
+        assert try { let _ = worksheet(data, [])?; false } catch { Invalid { .. } => true, _ => ? }
+    }
+}
+
+test "Workbook view and sheet lists must be unique and correctly nested" {
+    let start = "<workbook xmlns='$SHEET_NS' xmlns:r='$OFFICE_NS'>"
+    let sheet = "<sheet name='a' sheetId='1' r:id='a'/>"
+    let sheets = "<sheets>$sheet</sheets>"
+    let views = "<bookViews><workbookView/></bookViews>"
+    for body in [
+        "<bookViews><workbookVie activeTab='1'/></bookViews>$sheets",
+        "$views$views$sheets", "<bookViews/>$sheets", "<workbookView/>$sheets",
+        "<other><bookViews><workbookView/></bookViews></other>$sheets",
+        "$sheets<sheets><sheet name='b' sheetId='2' r:id='b'/></sheets>",
+        "<sheets>$sheet<shee/></sheets>", "$sheets$sheet",
+        "<sheets><sheet name='a' sheetId='1' r:id='a'><extra/></sheet></sheets>"
+    ] {
+        let data = "$start$body</workbook>"
+        assert try { let _ = workbook_sheets(data)?; false } catch { Invalid { .. } => true, _ => ? }
+    }
+    assert workbook_sheets("$start$sheets</workbook>")?.active == "a"
+}
+
+test "Declared dimensions bound populated cells but may be omitted" {
+    let start = "<worksheet xmlns='$SHEET_NS'>"
+    let body = "<sheetData><row r='4'><c r='A4' t='str'><v>dog</v></c><c r='O4'><v>4.75</v></c></row></sheetData>"
+    for ref in ["A1:A1", "A1:J4", "B4:O4", "A5:O6", "A4"] {
+        let data = "$start<dimension ref='$ref'/>$body</worksheet>"
+        assert try { let _ = worksheet(data, [])?; false } catch { Invalid { .. } => true, _ => ? }
+    }
+    assert worksheet("$start$body</worksheet>", [])?.len() == 1
+    assert worksheet("$start<dimension ref='A4:O4'/>$body</worksheet>", [])?.len() == 1
+    assert try { let _ = worksheet("$start$body<dimension ref='A1'/></worksheet>", [])?; false } catch { Invalid { .. } => true, _ => ? }
+}
+
+test "Unsupported source cell types cannot supply spelling, category or score" {
+    for column in ["A", "J", "O"] {
+        for kind in ["d", "e"] {
+            let data = "<worksheet xmlns='$SHEET_NS'><sheetData><row r='4'><c r='${column}4' t='$kind'><v>4.75</v></c></row></sheetData></worksheet>"
+            assert try { let _ = worksheet(data, [])?; false } catch { Invalid { .. } => true, _ => ? }
+        }
+    }
+    let rows = worksheet("<worksheet xmlns='$SHEET_NS'><sheetData><row r='4'><c r='A4' t='str'><v>dog</v></c><c r='O4' t='e'><v>#N/A</v></c></row><row r='7'><c r='A7' t='str'><v>cat</v></c><c r='B7' t='d'><v>2024-01-01</v></c><c r='J7' t='e'><v>#N/A</v></c><c r='O7'><v>4.5</v></c></row></sheetData></worksheet>", [])?
+    assert rows.len() == 1 && rows[0].word == "cat" && rows[0].tag.is_empty()
+}
+
+test "Worksheet payload cannot hide outside its data hierarchy" {
+    for body in [
+        "<sheetData/><row r='4'><c r='O4'><v>4.75</v></c></row>",
+        "<c/><sheetData/>", "<sheetData/><wrapper><row/></wrapper>",
+        "<sheetData/><v>4.75</v>", "<sheetData/><is><t>dog</t></is>",
+        "<sheetData/><f>1</f>", "<sheetData><row><extLst><c/></extLst></row></sheetData>",
+        "<sheetData><row><c><extLst><v>4.75</v></extLst></c></row></sheetData>"
+    ] {
+        let data = "<worksheet xmlns='$SHEET_NS'>$body</worksheet>"
+        assert try { let _ = worksheet(data, [])?; false } catch { Invalid { .. } => true, _ => ? }
+    }
+}
+
+test "Shared string items must belong directly to the table" {
+    for bad in ["<wrapper><si><t>cat</t></si></wrapper>", "<extLst><si/></extLst>", "<si><si/></si>", "<t>cat</t>"] {
+        let data = "<sst xmlns='$SHEET_NS'>$bad<si><t>dog</t></si></sst>"
+        assert try { let _ = shared_strings(data)?; false } catch { Invalid { .. } => true, _ => ? }
+    }
+    let strings = shared_strings("<sst xmlns='$SHEET_NS'><si/><si><t>dog</t></si></sst>")?
+    assert strings.len() == 2 && strings[1] == "dog"
+}
+
+test "Cached worksheet numbers must be finite" {
+    let start = "<worksheet xmlns='$SHEET_NS'><sheetData><row r='4'><c r='A4' t='str'><v>dog</v></c><c r='O4'><v>"
+    let end = "</v></c></row></sheetData></worksheet>"
+    for value in ["NaN", "INF", "-inf", "1e9999"] {
+        assert try { let _ = worksheet("$start$value$end", [])?; false } catch { Invalid { .. } => true, _ => ? }
+    }
+    let rows = worksheet("${start}4.75E+0$end", [])?
+    assert rows.len() == 1 && rows[0].frequency == "4.75E+0"
+}

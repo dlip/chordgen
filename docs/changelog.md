@@ -58,6 +58,17 @@
   On built-in standard QWERTY, an empty key map uses matching lowercase
   ASCII letters. Both `check` and `output` now identify missing source keys
   and point to `output.kanata.key_mapping`.
+- Retire matching local and remote ready branches and `wip/baseline` by
+  default after [verified integration](development.md#project-skills).
+- Add standalone command help with file destinations and validate arguments
+  before opening files. Embed portable configuration defaults and preserve
+  explicit empty lists and key maps.
+- Add `chordgen-blood difficult` to rank lapses and recall times from saved
+  practice history without changing the dictionary or progress.
+- Export QMK, ZMK, CharaChorder, Kanata and training files directly with
+  [`chordgen-blood output`](commands/output.md) from the saved dictionary.
+- Add [standalone setup](commands/setup.md) for SUBTLEX-US and SUBTLEX-UK,
+  including offline use of the same cached archives as Python.
 
 ## v2.3.0
 

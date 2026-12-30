@@ -1,0 +1,84 @@
+namespace chordgen
+
+priv fn build_seed(source: str, archive: [u8], size: i64, minimum: f64) -> Vec<u8> fails { Invalid } {
+    let member = subtlex_member(archive)?
+    let rows = if source == "subtlex-us" { us_rows(member)? } else { uk_rows(member)? }
+    seed_csv(rows, size, minimum)?
+}
+
+// A reserved file must not become a directory for another destination.
+priv fn paths_overlap(a: str, b: str) -> bool {
+    a == b || a.starts_with("$b/") || b.starts_with("$a/")
+}
+
+priv fn setup_command(args: Args, home: str)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Dns, std.sys.Poll, std.sys.TlsRoots, std.sys.Net, std.sys.Clock, std.sys.Random }
+    fails { Invalid, std.sys.IoError } {
+    let folder = "$home/.config/chordgen"
+    let config = expand(args.config, home)
+    let progress = std.sys.Fs.resolve("$folder/progress.json")?
+    let settings_path = std.sys.Fs.resolve(config)?
+    if !std.sys.Fs.exists(config)? {
+        if config != "$folder/config.yaml" { fail Invalid { message: "Missing config $config" } }
+        if paths_overlap(settings_path, progress) { fail Invalid { message: "Config conflicts with progress at $config" } }
+        std.sys.Fs.make_dir_all(folder)?
+        save_file(config, config_defaults_data())?
+    }
+    let file = try {
+        let view = config_view(std.sys.Fs.read_text(config)?)?
+        let cfg = view.consume("gen.file", true)?
+        expand(cfg.value("file"), home)
+    } catch {
+        yaml.Error { line, col, .. } => fail Invalid { message: "Invalid YAML in $config at $line:$col" },
+        std.Malformed { .. } => fail Invalid { message: "Invalid UTF-8 in $config" },
+        Invalid { message } => fail Invalid { message: "$config: $message" },
+        _ => ?
+    }
+    if !args.flags.contains("--force") && std.sys.Fs.exists(file)? {
+        std.sys.Stdio.write_out("Keeping $file (use --force to replace)\n")?
+        return
+    }
+    let source = args.source
+    if source != "subtlex-us" && source != "subtlex-uk" {
+        fail Invalid { message: "Unknown source $source. Available: subtlex-us, subtlex-uk" }
+    }
+    let cache = "$folder/cache/$source.zip"
+    let dictionary = std.sys.Fs.resolve(file)?
+    let archive_path = std.sys.Fs.resolve(cache)?
+    let default_config = std.sys.Fs.resolve("$folder/config.yaml")?
+    let other = if source == "subtlex-us" { "subtlex-uk" } else { "subtlex-us" }
+    let other_path = std.sys.Fs.resolve("$folder/cache/$other.zip")?
+    for reserved in [progress, settings_path, default_config, other_path] {
+        if paths_overlap(dictionary, reserved) {
+            fail Invalid { message: "Dictionary $file conflicts with $reserved" }
+        }
+        if paths_overlap(archive_path, reserved) {
+            fail Invalid { message: "Cache $cache conflicts with $reserved" }
+        }
+    }
+    if paths_overlap(dictionary, archive_path) {
+        fail Invalid { message: "Dictionary $file conflicts with $cache" }
+    }
+    let cached = std.sys.Fs.exists(cache)?
+    let archive = if cached {
+        let bytes = std.sys.Fs.read_regular_bounded(cache, 128 * 1024 * 1024)?
+        std.bytes.Bytes.into_vec(move bytes)
+    } else {
+        download_subtlex(source)?
+    }
+    let output = try {
+        build_seed(source, archive, args.size, args.minimum)?
+    } catch {
+        Invalid { message } => {
+            if cached { fail Invalid { message: "Invalid $source input: $message. Remove $cache before retrying." } }
+            fail Invalid { message: "Invalid $source download: $message" }
+        },
+    }
+    if !cached {
+        std.sys.Fs.make_dir_all("$folder/cache")?
+        save_file(cache, archive)?
+    }
+    if std.path.parent_view(dictionary) is .Some(dir) { std.sys.Fs.make_dir_all(dir)? }
+    std.sys.Stdio.write_out("Writing $file from $source\n")?
+    save_file(file, output)?
+}

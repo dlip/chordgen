@@ -1,0 +1,89 @@
+namespace chordgen
+
+priv fn download_subtlex(source: str) -> Vec<u8>
+    needs { std.sys.Dns, std.sys.Poll, std.sys.TlsRoots, std.sys.Net, std.sys.Clock, std.sys.Random } fails { Invalid } {
+    // ClientFetch loads system roots and verifies each HTTPS host, including redirects.
+    provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } {
+        fetch_subtlex(source)?
+    }
+}
+
+priv fn fetch_subtlex(source: str) -> Vec<u8> needs { http.Client } fails { Invalid } {
+    let url = match source {
+        "subtlex-us" => "https://www.ugent.be/pp/experimentele-psychologie/en/research/documents/subtlexus/subtlexus1.zip",
+        "subtlex-uk" => "https://psychology.nottingham.ac.uk/subtlex-uk/SUBTLEX-UK.txt.zip",
+        _ => fail Invalid { message: "Unknown source $source" },
+    }
+    let request = try {
+        http.ClientRequest.get(url).with_header("User-Agent", "Mozilla/5.0")?
+            .with_max_response_bytes(128 * 1024 * 1024)
+    } catch {
+        _ => fail Invalid { message: "Invalid request header for $source" },
+    }
+    let response = try {
+        http.execute_with_redirects(request, http.RedirectConfig {
+            max_redirects: 5, allow_https_downgrade: false
+        })?
+    } catch {
+        err => fail Invalid { message: "Download failed for $source: $err" },
+    }
+    if response.status != 200 {
+        fail Invalid { message: "Download failed for $source: HTTP ${response.status}" }
+    }
+    move response.body
+}
+
+test "Download the selected SUBTLEX archive with the browser user agent" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let headers = http.ClientHeaders.new()
+        headers.set("Location", "/archive.zip")?
+        http.ClientStubCtrl.add_route(http.StubRoute.ok(http.Method.Get,
+            http.StubMatch.Url { url: "https://www.ugent.be/pp/experimentele-psychologie/en/research/documents/subtlexus/subtlexus1.zip" },
+            302, move headers, []))
+        http.ClientStubCtrl.on(http.Method.Get, http.StubMatch.Url { url: "https://www.ugent.be/archive.zip" }, 200, "US")
+        http.ClientStubCtrl.on(http.Method.Get,
+            http.StubMatch.Url { url: "https://psychology.nottingham.ac.uk/subtlex-uk/SUBTLEX-UK.txt.zip" }, 200, "UK")
+        assert fetch_subtlex("subtlex-us")? == std.bytes.of_str("US")
+        assert fetch_subtlex("subtlex-uk")? == std.bytes.of_str("UK")
+        let requests = http.ClientStubCtrl.requests()
+        assert requests.len() == 3
+        for request in requests {
+            assert request.headers.get("User-Agent") == .Some("Mozilla/5.0")
+        }
+    }
+}
+
+test "Reject a downgrade before sending HTTP and stop redirect loops" {
+    for location in ["http://www.ugent.be/archive.zip", "/loop"] {
+        provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+            let headers = http.ClientHeaders.new()
+            headers.set("Location", location)?
+            http.ClientStubCtrl.add_route(http.StubRoute.ok(http.Method.Get, http.StubMatch.Any, 301, move headers, []))
+            let rejected = try {
+                let _ = fetch_subtlex("subtlex-us")?
+                false
+            } catch { Invalid { .. } => true }
+            assert rejected
+            let count = http.ClientStubCtrl.requests().len()
+            assert count == if location == "/loop" { 6 } else { 1 }
+        }
+    }
+}
+
+test "Reject unknown sources before requesting and report failed archive status" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on(http.Method.Get, http.StubMatch.Any, 404, "missing")
+        for source in ["unknown", "subtlex-uk"] {
+            let error = try {
+                let _ = fetch_subtlex(source)?
+                ""
+            } catch { Invalid { message } => message }
+            if source == "unknown" {
+                assert !error.is_empty()
+                assert http.ClientStubCtrl.requests().len() == 0
+            } else {
+                assert error == "Download failed for subtlex-uk: HTTP 404"
+            }
+        }
+    }
+}

@@ -13,6 +13,7 @@ struct Entry {
 }
 
 struct Dictionary {
+    legacy: bool = false
     extra: Vec<str>
     entries: Vec<Entry>
 }
@@ -21,31 +22,78 @@ priv fn columns() -> Vec<str> {
     ["word", "chord", "pinned", "category", "frequency", "alt1", "alt2", "alt3"]
 }
 
+// Python str.isspace also includes the four ASCII information separators.
+priv fn practice_space(ch: std.text.Char) -> bool {
+    std.text.is_whitespace(ch) || (ch >= 28 && ch <= 31)
+}
+
+priv fn trim_form(value: str) -> str {
+    let text = ""
+    let end = 0u64
+    for ch in value.chars() {
+        let space = practice_space(ch)
+        if space && text.is_empty() { continue }
+        std.text.push_char(mut text, ch)
+        if !space { end = text.len() }
+    }
+    text[0..end].clone()
+}
+
 priv fn read_csv(input: [u8]) -> Dictionary fails { Invalid, csv.Error, std.Malformed } {
+    parse_dictionary(input, false)?
+}
+
+priv fn parse_dictionary(input: [u8], diagnostic: bool) -> Dictionary fails { Invalid, csv.Error, std.Malformed } {
+    parse_rows(input, diagnostic, false)?
+}
+
+priv fn parse_rows(input: [u8], diagnostic: bool, exporting: bool) -> Dictionary fails { Invalid, csv.Error, std.Malformed } {
     let opts = csv.Options { strict_quotes: true }
     let cursor = csv.Cursor.new(csv.bom_len(input), 1)
     let rec = csv.OwnedRecord.new()
     let header = Vec.new<str>()
     let canonical = columns()
     let data = Dictionary { extra: [], entries: [] }
-    while cursor.next_record(input, opts, mut rec)?.is_some() {
-        if rec.is_empty() || (rec.len() == 1 && rec.field(0).len() == 0) { continue }
+    while cursor.at < input.len() {
+        let start = cursor.at
+        if !cursor.next_record(input, opts, mut rec)?.is_some() { break }
+        // A physical blank data line is ignorable. A quoted empty cell is a record.
+        if rec.is_empty() || (rec.len() == 1 && rec.field(0).len() == 0) {
+            if (!diagnostic && !exporting) || (!header.is_empty() && input[start] != '"') { continue }
+        }
         if header.is_empty() {
             for i in 0..rec.len() {
                 let name = std.text.from_utf8_slice(rec.field(i))?
-                if header.contains(name) { fail Invalid { message: "Duplicate CSV header $name" } }
+                if diagnostic && trim_form(name).is_empty() { fail Invalid { message: "[csv.headers] Blank CSV header" } }
+                if header.contains(name) { fail Invalid { message: "[csv.headers] Duplicate CSV header $name" } }
                 if !canonical.contains(name) && name != "debug" && name != "options" {
                     data.extra.push(name.clone())
                 }
                 header.push(move name)
             }
+            if diagnostic {
+                for key in canonical {
+                    if key != "pinned" && !header.contains(key) { fail Invalid { message: "[csv.headers] Missing $key" } }
+                }
+                data.legacy = !header.contains("pinned")
+            }
             if !header.contains("word") { fail Invalid { message: "Missing word column" } }
+            if exporting && !header.contains("chord") { fail Invalid { message: "Missing chord column" } }
             continue
         }
+        if diagnostic && rec.len() != header.len() { fail Invalid { message: "[csv.row] CSV cells do not match headers" } }
         if rec.len() > header.len() { fail Invalid { message: "Too many CSV fields" } }
         let cells = Map.new<str,str>()
         for i in 0..rec.len() { cells.insert(header[i].clone(), std.text.from_utf8_slice(rec.field(i))?) }
+        if exporting && !cells.contains("chord") { fail Invalid { message: "Missing chord field" } }
+        if exporting && !cells.contains("word") { fail Invalid { message: "Missing word field" } }
         let word = cells.lookup("word") ?? ""
+        if diagnostic {
+            if word.is_empty() { fail Invalid { message: "Empty dictionary word" } }
+            for ch in word.chars() {
+                if practice_space(ch) { fail Invalid { message: "Whitespace in dictionary word" } }
+            }
+        }
         let chord = cells.lookup("chord") ?? ""
         let frequency = cells.lookup("frequency") ?? ""
         let pinned = std.text.lower((cells.lookup("pinned") ?? "").trim())
@@ -62,7 +110,7 @@ priv fn read_csv(input: [u8]) -> Dictionary fails { Invalid, csv.Error, std.Malf
             debug: cells.lookup("debug") ?? ""
         })
     }
-    if data.entries.is_empty() { fail Invalid { message: "No rows found in chords file" } }
+    if header.is_empty() || (!diagnostic && !exporting && data.entries.is_empty()) { fail Invalid { message: "No rows found in chords file" } }
     data
 }
 
