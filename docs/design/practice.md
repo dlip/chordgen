@@ -140,11 +140,11 @@ The card format and [mapping fingerprint](#mapping-fingerprint) stay the same.
 
 ## Terminal input and display
 
-The Textual apps consume emitted characters and cannot distinguish ordinary typing from a firmware macro.
+Practice apps consume emitted characters and cannot distinguish ordinary typing from a firmware macro.
 Match each displayed character exactly, including capitalization and internal spaces, then require a separate space to commit.
 Backspace retreats one character and Ctrl+W clears the typed prefix without clearing an earlier error.
 Escape or Ctrl+C quits and Ctrl+P opens the command palette.
-The initial theme defaults to `textual-dark` and unsupported theme names fall back to Textual's default.
+The initial theme defaults to `textual-dark` and unsupported theme names fall back to the default without overwriting the configured name.
 Learn and drill center the active column, sizing each column to fit the prompt and displayed hint.
 The left padding equals the width of all upcoming columns and their single-space separators, so previews extend to the right.
 Typed characters turn green and a mistake flashes the active prompt in reverse red for half a second in these modes.
@@ -153,6 +153,33 @@ The slot indicator shows `alt1  alt2  alt3` and lights only the active modifier,
 A missing layout suppresses the keyboard.
 The standard view splits three letter rows after six columns and displays a nonempty thumb row split after two keys.
 The directional view groups three rows into eight three-column fingers with an extra gap between hands and places two tiers of paired three-by-three thumb clusters below.
+
+### Native terminal sessions
+
+Blood handles keyboard events, screen rendering and timers inside the executable.
+The terminal layer supplies ordered character, edit, navigation, resize, timer and quit events to the current command.
+It handles split UTF-8 sequences and multi-character macro bursts without losing a space or grading a keystroke twice.
+It distinguishes Escape from arrow and page-key sequences.
+A small line editor supports numbered choices, default acceptance, backspace, cancellation and end of input for interactive prompts.
+Full-screen practice requires an interactive terminal and reports a clear error before a session starts if none is available.
+Line-oriented prompts also support redirected input.
+
+Native screens preserve the same prompts, key bindings, hint visibility, colors by role, error flash durations, timing boundaries and saved state as the Python screens.
+Terminal-specific borders, glyphs, padding and exact shades may differ.
+Display the active prompt, answer feedback, mode status and required keyboard or slot hints even when a narrow screen needs fewer previews.
+A resize redraws the current attempt without consuming input, resetting its timer or moving the logical cursor.
+Use monotonic time for elapsed durations, UTC for calendar and scheduling decisions, and explicit events for timeouts during idle input.
+Render untrusted text literally and prevent embedded control characters from changing terminal state.
+
+Ctrl+P opens the native command palette with the same selectable theme names as the Python version.
+Selecting a different theme updates the active view and only the selected YAML's top-level `theme` setting, retaining other values and unknown settings.
+Cancel leaves the file unchanged.
+A failed save reports the path and keeps the previous on-disk settings.
+No theme selection touches progress, score or resume data.
+Restore the original terminal mode, echo, cursor and screen on normal exit, cancellation, handled interruption or error.
+For example, split the input `cats ` across several reads, resize between letters and deliver the final `s` and space together.
+A visible `ct1` hint highlights `c`, `t` and `alt1` throughout, and the session receives one completed answer.
+A controlled terminal session with a fixed clock can replay this sequence without a physical keyboard.
 
 ## Learning queue
 
