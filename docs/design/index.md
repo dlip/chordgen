@@ -30,9 +30,9 @@ For other layouts, supply a [Kanata source key map](exports.md#kanata-source-key
 Use `chordgen learn` for reviews, then `chordgen drill` for speed or `chordgen book novel.epub` for context.
 
 After editing the CSV, preview assignments with `chordgen gen --dry-run`.
-To keep learned mappings, run `chordgen gen --preserve-learned --dry-run` and inspect the proposal before omitting `--dry-run`.
-The [learned mapping guarantee](interfaces.md#learned-mapping-guarantee) includes each alt's owner.
-The current [competing owner bug](interfaces.md#competing-alt-owners) can violate that guarantee in both CLIs.
+To keep learned mappings, preview with `chordgen gen --preserve-learned --dry-run`, then omit `--dry-run` to save.
+Both CLIs reject the whole proposal if a [learned mapping](interfaces.md#learned-mapping-guarantee) would change, even with `--yes`.
+For [competing alt owners](interfaces.md#competing-alt-owners), use the reported CSV records to resolve the conflict and preview again.
 Run `chordgen check` before `chordgen output` and inspect the generated bindings before installing them.
 
 ## Component inventory

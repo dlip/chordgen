@@ -51,6 +51,9 @@
   Python and Blood generation, dictionary edits, exports and practice.
   Explain the default Kanata export failure and how competing alt owners
   can affect learned mappings.
+- Both generators now reject a `gen --preserve-learned` proposal if it
+  would change a learned mapping. They report the conflicting CSV records
+  and leave files untouched, even with `--yes` or `--dry-run`.
 
 ## v2.3.0
 

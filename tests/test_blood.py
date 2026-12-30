@@ -272,3 +272,113 @@ def test_standalone_preserves_links_and_permissions(standalone, tmp_path):
     assert target.stat().st_mode & 0o777 == 0o600
     assert cards.stat().st_mode & 0o777 == 0o640
     assert not list(tmp_path.rglob("*.blood-tmp-*"))
+
+
+@pytest.fixture(params=["python", "blood"])
+def protected_gen(request, tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+    from chordgen import cli, srs
+
+    folder = tmp_path / ".config" / "chordgen"
+    folder.mkdir(parents=True)
+    config = folder / "config.yaml"
+    csv = folder / "chords.csv"
+    progress = folder / "progress.json"
+    config.write_text(f"# keep comment\ngen:\n  file: {csv}\n")
+    monkeypatch.setattr(srs, "PROGRESS_FILE", progress)
+    monkeypatch.setattr(gen, "ProcessPoolExecutor", ThreadPoolExecutor)
+
+    def run(*flags):
+        args = ["-c", str(config), "gen", "--preserve-learned", *flags]
+        if request.param == "python":
+            result = CliRunner().invoke(cli.app, args)
+            return result.exit_code, result.stdout, result.stderr
+        result = run_native(request.getfixturevalue("standalone"), tmp_path, *args, check=False)
+        return result.returncode, result.stdout, result.stderr
+
+    return run, 2 if request.param == "python" else 1, config, csv, progress
+
+
+def review():
+    from fsrs import Card, State
+
+    return {"card": Card(state=State.Review).to_dict(), "reps": 9, "lapses": 1,
+            "recall_seconds": [0.7]}
+
+
+HEADER = "word,chord,pinned,category,frequency,alt1,alt2,alt3\n"
+
+
+@pytest.mark.parametrize("flags", [(), ("--dry-run",), ("--yes",), ("-y",)])
+def test_protection_reports_all_winners_without_writes(protected_gen, flags):
+    run, error, config, csv, progress = protected_gen
+    csv.write_text(HEADER + "ha,,false,,1,,,\n's,s,true,contraction,1,cats,,\n"
+                   "dog,,false,,5,Cats,,zoo\nCat,ct,false,,4,cats,Zoo,\n")
+    progress.write_text(json.dumps({
+        "version": 3, "speed_samples": [50], "recall_speed_samples": [35],
+        "daily": {"date": "2026-01-02", "review_count": 3, "new_count": 2},
+        "words": {"cats": review(), "Zoo": review(), "Cat": dict(review(), mapping="stale")},
+    }))
+    original = {p: p.read_bytes() for p in (config, csv, progress)}
+    code, out, err = run(*flags)
+    assert code == error, err
+    assert "Replace these" not in out and "Dry run" not in out and "Writing" not in out
+    assert err.count("Cannot preserve learned mapping") == 2
+    assert err.index("'Zoo'") < err.index("'cats'")
+    for message in ("record 4  Cat  ct  alt2", "record 3  dog  d  alt3  'zoo'",
+                    "record 4  Cat  ct  alt1", "record 3  dog  d  alt1  'Cats'",
+                    "No files changed", "Resolve the conflicting entries"):
+        assert message in err
+    assert {p: p.read_bytes() for p in config.parent.iterdir()} == original
+
+
+@pytest.mark.parametrize("rows,word,proposed", [
+    ("dog,,false,,5,cats,,\ncat,ct,false,,4,cats,,\n", "cats", "record 1  dog  d  alt1"),
+    ("cat,,false,noun,5,,,\nkitty,kt,false,,4,cats,,\n", "cats", "record 1  cat  c  alt1"),
+    ("ran,rn,false,verb,4,running,,\nrunning,,false,,5,,,\n", "running", "record 2  running  r  primary"),
+])
+def test_protection_rejects_new_owner(protected_gen, rows, word, proposed):
+    run, error, config, csv, progress = protected_gen
+    csv.write_text(HEADER + rows)
+    progress.write_text(json.dumps({"version": 4, "words": {word: review()}}))
+    original = [p.read_bytes() for p in (config, csv, progress)]
+    code, _, err = run("--yes")
+    assert code == error, err
+    assert proposed in err
+    assert [p.read_bytes() for p in (config, csv, progress)] == original
+
+
+def test_protection_allows_later_duplicate(protected_gen):
+    run, _, _, csv, progress = protected_gen
+    csv.write_text(HEADER + "cat,ct,false,,4,cats,,\ndog,,false,,5,cats,,\n")
+    from chordgen.chord import PracticeMapping
+
+    rows = ["_qwertyuiop_", "_asdfghjkl;_", "_zxcvbnm,./_", "____"]
+    card = review()
+    card["mapping"] = PracticeMapping("cats", "cat", "tc", 1).fingerprint(
+        "standard", [list(row) for row in rows]
+    )
+    progress.write_text(json.dumps({"version": 4, "words": {"cats": card}}))
+    code, _, err = run()
+    assert code == 0, err
+    assert csv.read_text() == HEADER + "cat,ct,false,,4,cats,,\ndog,d,false,,5,cats,,\n"
+    saved = json.loads(progress.read_text())["words"]["cats"]
+    assert saved == card
+
+
+def test_protection_excludes_non_review_and_stale_forms(protected_gen):
+    run, _, _, csv, progress = protected_gen
+    csv.write_text(HEADER + "dog,,false,,5,cats,kits,pets\ncat,ct,true,,4,cats,kits,pets\n")
+    learning, relearning = review(), review()
+    learning["card"]["state"] = 1
+    relearning["card"]["state"] = 3
+    words = {"cats": learning, "kits": relearning, "pets": dict(review(), mapping="stale"),
+             "absent": review()}
+    progress.write_text(json.dumps({"version": 4, "words": words, "speed_samples": [50],
+                                    "recall_speed_samples": [35]}))
+    code, _, err = run()
+    assert code == 0, err
+    assert "dog,d,false" in csv.read_text()
+    saved = json.loads(progress.read_text())
+    assert saved["words"] == {"absent": words["absent"]}
+    assert saved["speed_samples"] == saved["recall_speed_samples"] == []

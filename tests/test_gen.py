@@ -210,3 +210,22 @@ def test_gen_cli_dry_run_abort_and_accept(tmp_path, monkeypatch):
     assert accept.exit_code == 0, accept.output
     assert options.file.read_bytes() != before
     assert "hello" not in srs.load_progress()["words"]
+
+
+def test_preserve_checks_before_reconciling_proposal(tmp_path, monkeypatch):
+    from copy import deepcopy
+    import pytest
+    from chordgen import gen
+
+    options, progress = _generation_fixture(tmp_path, monkeypatch)
+    progress["words"]["hellos"] = progress["words"].pop("hello")
+    original = deepcopy(progress)
+
+    # Simulate a proposal dropping the mapping entirely.
+    def drop_slot(rows, options, **kwargs):
+        rows[0]["alt1"] = ""
+
+    monkeypatch.setattr(gen, "assign_chords", drop_slot)
+    with pytest.raises(ValueError, match="mapping is missing"):
+        gen.generate(options, progress=progress, preserve_learned=True)
+    assert progress == original

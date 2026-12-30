@@ -97,7 +97,8 @@ The [diagnostic loader](exports.md) reads original records for check and difficu
 ### Reconciliation and generation
 
 Learn reconciles on opening, on session reload and for the committed form before grading.
-Generation reconciles against both current and proposed dictionaries.
+Generation first reconciles against the dictionary as loaded, using the selected layout for both the original and proposed mappings.
+It reconciles against the proposed dictionary only after any [learned mapping protection](interfaces.md#learned-mapping-guarantee) succeeds.
 An absent or empty identity binds to the current exact form with a warning because the original mapping is unknown.
 A mismatched identity removes the whole entry and clears both global WPM histories whose samples carry no word identifiers.
 Matching entries retain their own timing histories and daily counts survive reconciliation.
@@ -124,8 +125,18 @@ A preview or declined write leaves both files byte-for-byte unchanged.
 Acceptance leaves `words.cat = B`, removes `words.cats` and writes two empty histories.
 The next eligible attempt on `cats` starts a fresh card with the slot 2 fingerprint.
 See [save failures](interfaces.md#save-failures) for native staging, rollback and Python write ordering.
-The [learned mapping guarantee](interfaces.md#learned-mapping-guarantee) protects the effective owner of each learned alt.
-The [competing owner bug](interfaces.md#competing-alt-owners) can leave the original row intact while retiring the learned card.
+
+### Protected cards
+
+With `--preserve-learned`, each available Review card protects its own exact form and fingerprint for this run.
+This includes a legacy Review card bound in memory to its current mapping.
+An unavailable form, a card already stale on input, or a card in Learning or Relearning adds no protection.
+An alt can protect its owner even if the base has no card.
+Protecting the row preserves all its slots, but only learned forms have an independent guarantee about which mapping wins in the repertoire.
+
+Successful protected generation retains each protected card's schedule, repetitions, lapses and individual timing data under the same progress key, subject to the usual [version migration](#loading-and-migration).
+Changes to unprotected forms still follow normal reconciliation, including any reset of global speed histories.
+The card format and [mapping fingerprint](#mapping-fingerprint) stay the same.
 
 ## Terminal input and display
 
