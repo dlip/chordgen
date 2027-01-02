@@ -1,0 +1,2138 @@
+{
+  "oracle_version": "6.3.1",
+  "cases": [
+    {
+      "name": "design_example_good_1",
+      "absent": true,
+      "card": null,
+      "rating": 3,
+      "now": "2026-01-01T12:00:00+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 0.0,
+      "expected_card": {
+        "card_id": 1767268800000,
+        "state": 1,
+        "step": 1,
+        "stability": 2.3065,
+        "difficulty": 2.118103970459016,
+        "due": "2026-01-01T12:01:00+00:00",
+        "last_review": "2026-01-01T12:00:00+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 1.0
+    },
+    {
+      "name": "design_example_good_2",
+      "absent": false,
+      "card": {
+        "card_id": 1767268800000,
+        "state": 1,
+        "step": 1,
+        "stability": 2.3065,
+        "difficulty": 2.118103970459016,
+        "due": "2026-01-01T12:01:00+00:00",
+        "last_review": "2026-01-01T12:00:00+00:00"
+      },
+      "rating": 3,
+      "now": "2026-01-01T12:00:10+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 1.0,
+      "expected_card": {
+        "card_id": 1767268800000,
+        "state": 1,
+        "step": 2,
+        "stability": 2.3065,
+        "difficulty": 2.111214235785395,
+        "due": "2026-01-01T12:01:10+00:00",
+        "last_review": "2026-01-01T12:00:10+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 1.0
+    },
+    {
+      "name": "design_example_good_3",
+      "absent": false,
+      "card": {
+        "card_id": 1767268800000,
+        "state": 1,
+        "step": 2,
+        "stability": 2.3065,
+        "difficulty": 2.111214235785395,
+        "due": "2026-01-01T12:01:10+00:00",
+        "last_review": "2026-01-01T12:00:10+00:00"
+      },
+      "rating": 3,
+      "now": "2026-01-01T12:00:20+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 1.0,
+      "expected_card": {
+        "card_id": 1767268800000,
+        "state": 1,
+        "step": 3,
+        "stability": 2.3065,
+        "difficulty": 2.1043313908464483,
+        "due": "2026-01-01T12:01:20+00:00",
+        "last_review": "2026-01-01T12:00:20+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 1.0
+    },
+    {
+      "name": "design_example_good_4",
+      "absent": false,
+      "card": {
+        "card_id": 1767268800000,
+        "state": 1,
+        "step": 3,
+        "stability": 2.3065,
+        "difficulty": 2.1043313908464483,
+        "due": "2026-01-01T12:01:20+00:00",
+        "last_review": "2026-01-01T12:00:20+00:00"
+      },
+      "rating": 3,
+      "now": "2026-01-01T12:00:30+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 1.0,
+      "expected_card": {
+        "card_id": 1767268800000,
+        "state": 1,
+        "step": 4,
+        "stability": 2.3065,
+        "difficulty": 2.0974554287524403,
+        "due": "2026-01-01T12:01:30+00:00",
+        "last_review": "2026-01-01T12:00:30+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 1.0
+    },
+    {
+      "name": "design_example_good_5",
+      "absent": false,
+      "card": {
+        "card_id": 1767268800000,
+        "state": 1,
+        "step": 4,
+        "stability": 2.3065,
+        "difficulty": 2.0974554287524403,
+        "due": "2026-01-01T12:01:30+00:00",
+        "last_review": "2026-01-01T12:00:30+00:00"
+      },
+      "rating": 3,
+      "now": "2026-01-01T12:00:40+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 1.0,
+      "expected_card": {
+        "card_id": 1767268800000,
+        "state": 2,
+        "step": null,
+        "stability": 2.3065,
+        "difficulty": 2.0905863426205262,
+        "due": "2026-01-03T12:00:40+00:00",
+        "last_review": "2026-01-01T12:00:40+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 0.9094932559773545
+    },
+    {
+      "name": "design_example_lapse_at_due",
+      "absent": false,
+      "card": {
+        "card_id": 1767268800000,
+        "state": 2,
+        "step": null,
+        "stability": 2.3065,
+        "difficulty": 2.0905863426205262,
+        "due": "2026-01-03T12:00:40+00:00",
+        "last_review": "2026-01-01T12:00:40+00:00"
+      },
+      "rating": 1,
+      "now": "2026-01-03T12:00:40+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 0.9094932559773545,
+      "expected_card": {
+        "card_id": 1767268800000,
+        "state": 3,
+        "step": 0,
+        "stability": 0.608068136213535,
+        "difficulty": 7.385457884129076,
+        "due": "2026-01-03T12:01:40+00:00",
+        "last_review": "2026-01-03T12:00:40+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 1.0
+    },
+    {
+      "name": "single_step_hard_90s",
+      "absent": true,
+      "card": null,
+      "rating": 2,
+      "now": "2026-01-01T12:00:00+00:00",
+      "settings": {
+        "learning_steps": 1,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 0.0,
+      "expected_card": {
+        "card_id": 1767268800000,
+        "state": 1,
+        "step": 0,
+        "stability": 1.2931,
+        "difficulty": 5.112170705601056,
+        "due": "2026-01-01T12:01:30+00:00",
+        "last_review": "2026-01-01T12:00:00+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 1.0
+    },
+    {
+      "name": "zero_steps_clamped_hard_90s",
+      "absent": true,
+      "card": null,
+      "rating": 2,
+      "now": "2026-01-01T12:00:00+00:00",
+      "settings": {
+        "learning_steps": 0,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 0.0,
+      "expected_card": {
+        "card_id": 1767268800000,
+        "state": 1,
+        "step": 0,
+        "stability": 1.2931,
+        "difficulty": 5.112170705601056,
+        "due": "2026-01-01T12:01:30+00:00",
+        "last_review": "2026-01-01T12:00:00+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 1.0
+    },
+    {
+      "name": "negative_steps_clamped_good_grad",
+      "absent": true,
+      "card": null,
+      "rating": 3,
+      "now": "2026-01-01T12:00:00+00:00",
+      "settings": {
+        "learning_steps": -3,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 0.0,
+      "expected_card": {
+        "card_id": 1767268800000,
+        "state": 2,
+        "step": null,
+        "stability": 2.3065,
+        "difficulty": 2.118103970459016,
+        "due": "2026-01-03T12:00:00+00:00",
+        "last_review": "2026-01-01T12:00:00+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 0.9094932559773545
+    },
+    {
+      "name": "relearn_zero_steps_clamped_hard_90s",
+      "absent": false,
+      "card": {
+        "card_id": 1767268800000,
+        "state": 3,
+        "step": 0,
+        "stability": 0.608068136213535,
+        "difficulty": 7.385457884129076,
+        "due": "2026-01-03T12:01:40+00:00",
+        "last_review": "2026-01-03T12:00:40+00:00"
+      },
+      "rating": 2,
+      "now": "2026-01-03T12:01:40+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 0,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 1.0,
+      "expected_card": {
+        "card_id": 1767268800000,
+        "state": 3,
+        "step": 0,
+        "stability": 0.3837519415923539,
+        "difficulty": 8.249573475119119,
+        "due": "2026-01-03T12:03:10+00:00",
+        "last_review": "2026-01-03T12:01:40+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 1.0
+    },
+    {
+      "name": "relearn_single_step_hard_90s",
+      "absent": false,
+      "card": {
+        "card_id": 1767268800000,
+        "state": 3,
+        "step": 0,
+        "stability": 0.608068136213535,
+        "difficulty": 7.385457884129076,
+        "due": "2026-01-03T12:01:40+00:00",
+        "last_review": "2026-01-03T12:00:40+00:00"
+      },
+      "rating": 2,
+      "now": "2026-01-03T12:01:40+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 1,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 1.0,
+      "expected_card": {
+        "card_id": 1767268800000,
+        "state": 3,
+        "step": 0,
+        "stability": 0.3837519415923539,
+        "difficulty": 8.249573475119119,
+        "due": "2026-01-03T12:03:10+00:00",
+        "last_review": "2026-01-03T12:01:40+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 1.0
+    },
+    {
+      "name": "multi_step_hard_step0",
+      "absent": true,
+      "card": null,
+      "rating": 2,
+      "now": "2026-01-01T12:00:00+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 0.0,
+      "expected_card": {
+        "card_id": 1767268800000,
+        "state": 1,
+        "step": 0,
+        "stability": 1.2931,
+        "difficulty": 5.112170705601056,
+        "due": "2026-01-01T12:01:00+00:00",
+        "last_review": "2026-01-01T12:00:00+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 1.0
+    },
+    {
+      "name": "multi_step_good_step0_to_1",
+      "absent": false,
+      "card": {
+        "card_id": 1767268800000,
+        "state": 1,
+        "step": 0,
+        "stability": 1.2931,
+        "difficulty": 5.112170705601056,
+        "due": "2026-01-01T12:01:00+00:00",
+        "last_review": "2026-01-01T12:00:00+00:00"
+      },
+      "rating": 3,
+      "now": "2026-01-01T12:01:00+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 1.0,
+      "expected_card": {
+        "card_id": 1767268800000,
+        "state": 1,
+        "step": 1,
+        "stability": 1.3358997622047517,
+        "difficulty": 5.102286904192293,
+        "due": "2026-01-01T12:02:00+00:00",
+        "last_review": "2026-01-01T12:01:00+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 1.0
+    },
+    {
+      "name": "multi_step_hard_step1",
+      "absent": false,
+      "card": {
+        "card_id": 1767268800000,
+        "state": 1,
+        "step": 1,
+        "stability": 1.3358997622047517,
+        "difficulty": 5.102286904192293,
+        "due": "2026-01-01T12:02:00+00:00",
+        "last_review": "2026-01-01T12:01:00+00:00"
+      },
+      "rating": 2,
+      "now": "2026-01-01T12:02:00+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 1.0,
+      "expected_card": {
+        "card_id": 1767268800000,
+        "state": 1,
+        "step": 1,
+        "stability": 0.8005350455839325,
+        "difficulty": 6.733898182869418,
+        "due": "2026-01-01T12:03:00+00:00",
+        "last_review": "2026-01-01T12:02:00+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 1.0
+    },
+    {
+      "name": "reduced_learning_steps_good",
+      "absent": false,
+      "card": {
+        "card_id": 1001,
+        "state": 1,
+        "step": 3,
+        "stability": 2.3065,
+        "difficulty": 2.1043313908464483,
+        "due": "2026-01-01T12:01:20+00:00",
+        "last_review": "2026-01-01T12:00:20+00:00"
+      },
+      "rating": 3,
+      "now": "2026-01-01T12:00:30+00:00",
+      "settings": {
+        "learning_steps": 2,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 1.0,
+      "expected_card": {
+        "card_id": 1001,
+        "state": 2,
+        "step": null,
+        "stability": 2.3065,
+        "difficulty": 2.0974554287524403,
+        "due": "2026-01-03T12:00:30+00:00",
+        "last_review": "2026-01-01T12:00:30+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 0.9094932559773545
+    },
+    {
+      "name": "reduced_learning_steps_hard",
+      "absent": false,
+      "card": {
+        "card_id": 1001,
+        "state": 1,
+        "step": 3,
+        "stability": 2.3065,
+        "difficulty": 2.1043313908464483,
+        "due": "2026-01-01T12:01:20+00:00",
+        "last_review": "2026-01-01T12:00:20+00:00"
+      },
+      "rating": 2,
+      "now": "2026-01-01T12:00:30+00:00",
+      "settings": {
+        "learning_steps": 2,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 1.0,
+      "expected_card": {
+        "card_id": 1001,
+        "state": 2,
+        "step": null,
+        "stability": 1.3333787168039835,
+        "difficulty": 4.743715608383524,
+        "due": "2026-01-02T12:00:30+00:00",
+        "last_review": "2026-01-01T12:00:30+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 0.9185249472344401
+    },
+    {
+      "name": "reduced_learning_steps_again",
+      "absent": false,
+      "card": {
+        "card_id": 1001,
+        "state": 1,
+        "step": 3,
+        "stability": 2.3065,
+        "difficulty": 2.1043313908464483,
+        "due": "2026-01-01T12:01:20+00:00",
+        "last_review": "2026-01-01T12:00:20+00:00"
+      },
+      "rating": 1,
+      "now": "2026-01-01T12:00:30+00:00",
+      "settings": {
+        "learning_steps": 2,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 1.0,
+      "expected_card": {
+        "card_id": 1001,
+        "state": 1,
+        "step": 0,
+        "stability": 0.7750839828558984,
+        "difficulty": 7.389975788014609,
+        "due": "2026-01-01T12:01:30+00:00",
+        "last_review": "2026-01-01T12:00:30+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 1.0
+    },
+    {
+      "name": "relearn_step0_good",
+      "absent": false,
+      "card": {
+        "card_id": 1767268800000,
+        "state": 3,
+        "step": 0,
+        "stability": 0.608068136213535,
+        "difficulty": 7.385457884129076,
+        "due": "2026-01-03T12:01:40+00:00",
+        "last_review": "2026-01-03T12:00:40+00:00"
+      },
+      "rating": 3,
+      "now": "2026-01-03T12:01:40+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 1.0,
+      "expected_card": {
+        "card_id": 1767268800000,
+        "state": 3,
+        "step": 1,
+        "stability": 0.6601693271561021,
+        "difficulty": 7.373300795541786,
+        "due": "2026-01-03T12:02:40+00:00",
+        "last_review": "2026-01-03T12:01:40+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 1.0
+    },
+    {
+      "name": "relearn_step1_good_regrad",
+      "absent": false,
+      "card": {
+        "card_id": 1767268800000,
+        "state": 3,
+        "step": 1,
+        "stability": 0.6601693271561021,
+        "difficulty": 7.373300795541786,
+        "due": "2026-01-03T12:02:40+00:00",
+        "last_review": "2026-01-03T12:01:40+00:00"
+      },
+      "rating": 3,
+      "now": "2026-01-03T12:02:40+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 1.0,
+      "expected_card": {
+        "card_id": 1767268800000,
+        "state": 2,
+        "step": null,
+        "stability": 0.7128680893586781,
+        "difficulty": 7.3611558640430825,
+        "due": "2026-01-04T12:02:40+00:00",
+        "last_review": "2026-01-03T12:02:40+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 0.8751180150244582
+    },
+    {
+      "name": "relearn_reduced_hard_regrad",
+      "absent": false,
+      "card": {
+        "card_id": 1767268800000,
+        "state": 3,
+        "step": 1,
+        "stability": 0.6601693271561021,
+        "difficulty": 7.373300795541786,
+        "due": "2026-01-03T12:02:40+00:00",
+        "last_review": "2026-01-03T12:01:40+00:00"
+      },
+      "rating": 2,
+      "now": "2026-01-03T12:02:40+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 1,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 1.0,
+      "expected_card": {
+        "card_id": 1767268800000,
+        "state": 2,
+        "step": null,
+        "stability": 0.4143853737784122,
+        "difficulty": 8.241503033194547,
+        "due": "2026-01-04T12:02:40+00:00",
+        "last_review": "2026-01-03T12:02:40+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 0.8293222009433426
+    },
+    {
+      "name": "relearn_reduced_again_reset",
+      "absent": false,
+      "card": {
+        "card_id": 1767268800000,
+        "state": 3,
+        "step": 1,
+        "stability": 0.6601693271561021,
+        "difficulty": 7.373300795541786,
+        "due": "2026-01-03T12:02:40+00:00",
+        "last_review": "2026-01-03T12:01:40+00:00"
+      },
+      "rating": 1,
+      "now": "2026-01-03T12:02:40+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 1,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 1.0,
+      "expected_card": {
+        "card_id": 1767268800000,
+        "state": 3,
+        "step": 0,
+        "stability": 0.24087940050164924,
+        "difficulty": 9.121850202346014,
+        "due": "2026-01-03T12:03:40+00:00",
+        "last_review": "2026-01-03T12:02:40+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 1.0
+    },
+    {
+      "name": "microsecond_minus_1us",
+      "absent": false,
+      "card": {
+        "card_id": 2002,
+        "state": 2,
+        "step": null,
+        "stability": 5.0,
+        "difficulty": 4.0,
+        "due": "2026-01-06T12:00:00.500000+00:00",
+        "last_review": "2026-01-01T12:00:00.500000+00:00"
+      },
+      "rating": 3,
+      "now": "2026-01-01T12:00:00.499999+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 1.0,
+      "expected_card": {
+        "card_id": 2002,
+        "state": 2,
+        "step": null,
+        "stability": 5.0,
+        "difficulty": 3.9912283692968384,
+        "due": "2026-01-06T12:00:00.499999+00:00",
+        "last_review": "2026-01-01T12:00:00.499999+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 0.9
+    },
+    {
+      "name": "microsecond_24h_minus_1us",
+      "absent": false,
+      "card": {
+        "card_id": 2002,
+        "state": 2,
+        "step": null,
+        "stability": 5.0,
+        "difficulty": 4.0,
+        "due": "2026-01-06T12:00:00.500000+00:00",
+        "last_review": "2026-01-01T12:00:00.500000+00:00"
+      },
+      "rating": 3,
+      "now": "2026-01-02T12:00:00.499999+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 1.0,
+      "expected_card": {
+        "card_id": 2002,
+        "state": 2,
+        "step": null,
+        "stability": 5.0,
+        "difficulty": 3.9912283692968384,
+        "due": "2026-01-07T12:00:00.499999+00:00",
+        "last_review": "2026-01-02T12:00:00.499999+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 0.9
+    },
+    {
+      "name": "microsecond_24h_exact",
+      "absent": false,
+      "card": {
+        "card_id": 2002,
+        "state": 2,
+        "step": null,
+        "stability": 5.0,
+        "difficulty": 4.0,
+        "due": "2026-01-06T12:00:00.500000+00:00",
+        "last_review": "2026-01-01T12:00:00.500000+00:00"
+      },
+      "rating": 3,
+      "now": "2026-01-02T12:00:00.500000+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 0.9727695594804078,
+      "expected_card": {
+        "card_id": 2002,
+        "state": 2,
+        "step": null,
+        "stability": 8.814070946884396,
+        "difficulty": 3.9912283692968384,
+        "due": "2026-01-11T12:00:00.500000+00:00",
+        "last_review": "2026-01-02T12:00:00.500000+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 0.8985594430441833
+    },
+    {
+      "name": "null_last_review_review_good",
+      "absent": false,
+      "card": {
+        "card_id": 3003,
+        "state": 2,
+        "step": null,
+        "stability": 5.0,
+        "difficulty": 4.0,
+        "due": "2026-01-10T00:00:00+00:00",
+        "last_review": null
+      },
+      "rating": 3,
+      "now": "2026-01-10T00:00:00+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 0.0,
+      "expected_card": {
+        "card_id": 3003,
+        "state": 2,
+        "step": null,
+        "stability": 216.77454997751846,
+        "difficulty": 3.9912283692968384,
+        "due": "2026-08-15T00:00:00+00:00",
+        "last_review": "2026-01-10T00:00:00+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 0.8999285703897978
+    },
+    {
+      "name": "null_last_review_review_again",
+      "absent": false,
+      "card": {
+        "card_id": 3003,
+        "state": 2,
+        "step": null,
+        "stability": 5.0,
+        "difficulty": 4.0,
+        "due": "2026-01-10T00:00:00+00:00",
+        "last_review": null
+      },
+      "rating": 1,
+      "now": "2026-01-10T00:00:00+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 0.0,
+      "expected_card": {
+        "card_id": 3003,
+        "state": 3,
+        "step": 0,
+        "stability": 4.261228267635476,
+        "difficulty": 8.013069169296836,
+        "due": "2026-01-10T00:01:00+00:00",
+        "last_review": "2026-01-10T00:00:00+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 1.0
+    },
+    {
+      "name": "null_last_review_relearning_good",
+      "absent": false,
+      "card": {
+        "card_id": 3004,
+        "state": 3,
+        "step": 0,
+        "stability": 1.2,
+        "difficulty": 6.5,
+        "due": "2026-01-10T00:00:00+00:00",
+        "last_review": null
+      },
+      "rating": 3,
+      "now": "2026-01-10T00:00:00+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 0.0,
+      "expected_card": {
+        "card_id": 3004,
+        "state": 3,
+        "step": 1,
+        "stability": 42.64348708615636,
+        "difficulty": 6.4887283692968385,
+        "due": "2026-01-10T00:01:00+00:00",
+        "last_review": "2026-01-10T00:00:00+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 1.0
+    },
+    {
+      "name": "null_last_review_learning_with_sd_good",
+      "absent": false,
+      "card": {
+        "card_id": 3005,
+        "state": 1,
+        "step": 1,
+        "stability": 2.3,
+        "difficulty": 3.5,
+        "due": "2026-01-10T00:00:00+00:00",
+        "last_review": null
+      },
+      "rating": 3,
+      "now": "2026-01-10T00:00:00+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 0.0,
+      "expected_card": {
+        "card_id": 3005,
+        "state": 1,
+        "step": 2,
+        "stability": 121.08985927307849,
+        "difficulty": 3.4917283692968386,
+        "due": "2026-01-10T00:01:00+00:00",
+        "last_review": "2026-01-10T00:00:00+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 1.0
+    },
+    {
+      "name": "overdue_365d_good",
+      "absent": false,
+      "card": {
+        "card_id": 1767268800000,
+        "state": 2,
+        "step": null,
+        "stability": 2.3065,
+        "difficulty": 2.0905863426205262,
+        "due": "2026-01-03T12:00:40+00:00",
+        "last_review": "2026-01-01T12:00:40+00:00"
+      },
+      "rating": 3,
+      "now": "2027-01-01T12:00:40+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 0.45894521558406376,
+      "expected_card": {
+        "card_id": 1767268800000,
+        "state": 2,
+        "step": null,
+        "stability": 64.88817055431527,
+        "difficulty": 2.083724125574744,
+        "due": "2027-03-07T12:00:40+00:00",
+        "last_review": "2027-01-01T12:00:40+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 0.8998816571041927
+    },
+    {
+      "name": "overdue_365d_hard",
+      "absent": false,
+      "card": {
+        "card_id": 1767268800000,
+        "state": 2,
+        "step": null,
+        "stability": 2.3065,
+        "difficulty": 2.0905863426205262,
+        "due": "2026-01-03T12:00:40+00:00",
+        "last_review": "2026-01-01T12:00:40+00:00"
+      },
+      "rating": 2,
+      "now": "2027-01-01T12:00:40+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 0.45894521558406376,
+      "expected_card": {
+        "card_id": 1767268800000,
+        "state": 2,
+        "step": null,
+        "stability": 39.9431166713652,
+        "difficulty": 4.73459100485191,
+        "due": "2027-02-10T12:00:40+00:00",
+        "last_review": "2027-01-01T12:00:40+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 0.8999022016080251
+    },
+    {
+      "name": "custom_retention_080",
+      "absent": false,
+      "card": {
+        "card_id": 1767268800000,
+        "state": 2,
+        "step": null,
+        "stability": 2.3065,
+        "difficulty": 2.0905863426205262,
+        "due": "2026-01-03T12:00:40+00:00",
+        "last_review": "2026-01-01T12:00:40+00:00"
+      },
+      "rating": 3,
+      "now": "2026-01-03T12:00:40+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.8
+      },
+      "expected_retrievability_before": 0.9094932559773545,
+      "expected_card": {
+        "card_id": 1767268800000,
+        "state": 2,
+        "step": null,
+        "stability": 10.991155776143888,
+        "difficulty": 2.083724125574744,
+        "due": "2026-02-08T12:00:40+00:00",
+        "last_review": "2026-01-03T12:00:40+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 0.8011613323215626
+    },
+    {
+      "name": "custom_retention_095",
+      "absent": false,
+      "card": {
+        "card_id": 1767268800000,
+        "state": 2,
+        "step": null,
+        "stability": 2.3065,
+        "difficulty": 2.0905863426205262,
+        "due": "2026-01-03T12:00:40+00:00",
+        "last_review": "2026-01-01T12:00:40+00:00"
+      },
+      "rating": 3,
+      "now": "2026-01-03T12:00:40+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.95
+      },
+      "expected_retrievability_before": 0.9094932559773545,
+      "expected_card": {
+        "card_id": 1767268800000,
+        "state": 2,
+        "step": null,
+        "stability": 10.991155776143888,
+        "difficulty": 2.083724125574744,
+        "due": "2026-01-07T12:00:40+00:00",
+        "last_review": "2026-01-03T12:00:40+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 0.9540413947916958
+    },
+    {
+      "name": "ties_to_even_2.5",
+      "absent": false,
+      "card": {
+        "card_id": 4000,
+        "state": 2,
+        "step": null,
+        "stability": 2.5,
+        "difficulty": 5.0,
+        "due": "2026-01-02T00:00:00+00:00",
+        "last_review": "2026-01-01T00:00:00+00:00"
+      },
+      "rating": 3,
+      "now": "2026-01-01T12:00:00+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 1.0,
+      "expected_card": {
+        "card_id": 4000,
+        "state": 2,
+        "step": null,
+        "stability": 2.5,
+        "difficulty": 4.9902283692968386,
+        "due": "2026-01-03T12:00:00+00:00",
+        "last_review": "2026-01-01T12:00:00+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 0.914585916514809
+    },
+    {
+      "name": "ties_to_even_3.5",
+      "absent": false,
+      "card": {
+        "card_id": 4000,
+        "state": 2,
+        "step": null,
+        "stability": 3.5,
+        "difficulty": 5.0,
+        "due": "2026-01-02T00:00:00+00:00",
+        "last_review": "2026-01-01T00:00:00+00:00"
+      },
+      "rating": 3,
+      "now": "2026-01-01T12:00:00+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 1.0,
+      "expected_card": {
+        "card_id": 4000,
+        "state": 2,
+        "step": null,
+        "stability": 3.5,
+        "difficulty": 4.9902283692968386,
+        "due": "2026-01-05T12:00:00+00:00",
+        "last_review": "2026-01-01T12:00:00+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 0.8905668034835267
+    },
+    {
+      "name": "ties_to_even_4.5",
+      "absent": false,
+      "card": {
+        "card_id": 4000,
+        "state": 2,
+        "step": null,
+        "stability": 4.5,
+        "difficulty": 5.0,
+        "due": "2026-01-02T00:00:00+00:00",
+        "last_review": "2026-01-01T00:00:00+00:00"
+      },
+      "rating": 3,
+      "now": "2026-01-01T12:00:00+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 1.0,
+      "expected_card": {
+        "card_id": 4000,
+        "state": 2,
+        "step": null,
+        "stability": 4.5,
+        "difficulty": 4.9902283692968386,
+        "due": "2026-01-05T12:00:00+00:00",
+        "last_review": "2026-01-01T12:00:00+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 0.9078857983790466
+    },
+    {
+      "name": "bound_min_1_day",
+      "absent": false,
+      "card": {
+        "card_id": 5001,
+        "state": 2,
+        "step": null,
+        "stability": 0.2,
+        "difficulty": 9.5,
+        "due": "2026-01-02T00:00:00+00:00",
+        "last_review": "2026-01-01T00:00:00+00:00"
+      },
+      "rating": 2,
+      "now": "2026-01-01T01:00:00+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.95
+      },
+      "expected_retrievability_before": 1.0,
+      "expected_card": {
+        "card_id": 5001,
+        "state": 2,
+        "step": null,
+        "stability": 0.1358015163596318,
+        "difficulty": 9.653305069296838,
+        "due": "2026-01-02T01:00:00+00:00",
+        "last_review": "2026-01-01T01:00:00+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 0.7226619562201568
+    },
+    {
+      "name": "bound_max_36500_days",
+      "absent": false,
+      "card": {
+        "card_id": 5002,
+        "state": 2,
+        "step": null,
+        "stability": 40000.0,
+        "difficulty": 1.5,
+        "due": "2026-01-02T00:00:00+00:00",
+        "last_review": "2026-01-01T00:00:00+00:00"
+      },
+      "rating": 3,
+      "now": "2026-01-02T00:00:00+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.8
+      },
+      "expected_retrievability_before": 0.9999962208177164,
+      "expected_card": {
+        "card_id": 5002,
+        "state": 2,
+        "step": null,
+        "stability": 40001.27197358388,
+        "difficulty": 1.4937283692968382,
+        "due": "2125-12-09T00:00:00+00:00",
+        "last_review": "2026-01-02T00:00:00+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 0.9061685755668079
+    },
+    {
+      "name": "large_id_unknown_fields_and_offset",
+      "absent": false,
+      "card": {
+        "card_id": 999999999999999999999999999999,
+        "state": 2,
+        "step": null,
+        "stability": 2.3065,
+        "difficulty": 2.0905863426205262,
+        "due": "2026-01-03T14:00:40+02:00",
+        "last_review": "2026-01-01T14:00:40+02:00",
+        "custom_tag": "keep-me",
+        "nested": {
+          "arr": [
+            1,
+            true,
+            null
+          ]
+        }
+      },
+      "rating": 3,
+      "now": "2026-01-03T12:00:40+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 0.9094932559773545,
+      "expected_card": {
+        "card_id": 999999999999999999999999999999,
+        "state": 2,
+        "step": null,
+        "stability": 10.991155776143888,
+        "difficulty": 2.083724125574744,
+        "due": "2026-01-14T12:00:40+00:00",
+        "last_review": "2026-01-03T12:00:40+00:00",
+        "custom_tag": "keep-me",
+        "nested": {
+          "arr": [
+            1,
+            true,
+            null
+          ]
+        }
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 0.89994473096992
+    },
+    {
+      "name": "equal_millis_id_a",
+      "absent": true,
+      "card": null,
+      "rating": 3,
+      "now": "2026-01-01T12:00:00.123000+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 0.0,
+      "expected_card": {
+        "card_id": 1767268800123,
+        "state": 1,
+        "step": 1,
+        "stability": 2.3065,
+        "difficulty": 2.118103970459016,
+        "due": "2026-01-01T12:01:00.123000+00:00",
+        "last_review": "2026-01-01T12:00:00.123000+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 1.0
+    },
+    {
+      "name": "equal_millis_id_b",
+      "absent": true,
+      "card": null,
+      "rating": 3,
+      "now": "2026-01-01T12:00:00.123999+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 0.0,
+      "expected_card": {
+        "card_id": 1767268800123,
+        "state": 1,
+        "step": 1,
+        "stability": 2.3065,
+        "difficulty": 2.118103970459016,
+        "due": "2026-01-01T12:01:00.123999+00:00",
+        "last_review": "2026-01-01T12:00:00.123999+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 1.0
+    },
+    {
+      "name": "pow_boundary_0731_18p5_m2",
+      "absent": false,
+      "card": {
+        "card_id": 1,
+        "state": 2,
+        "step": null,
+        "stability": 2.7356318897679834,
+        "difficulty": 5.0,
+        "due": "2026-01-01T00:00:00+00:00",
+        "last_review": "2026-01-01T00:00:00+00:00"
+      },
+      "rating": 3,
+      "now": "2026-01-01T00:00:00+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.731
+      },
+      "expected_retrievability_before": 1.0,
+      "expected_card": {
+        "card_id": 1,
+        "state": 2,
+        "step": null,
+        "stability": 2.7356318897679834,
+        "difficulty": 4.9902283692968386,
+        "due": "2026-01-19T00:00:00+00:00",
+        "last_review": "2026-01-01T00:00:00+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 0.7336836918776554
+    },
+    {
+      "name": "pow_boundary_0731_18p5_m1",
+      "absent": false,
+      "card": {
+        "card_id": 1,
+        "state": 2,
+        "step": null,
+        "stability": 2.735631889767984,
+        "difficulty": 5.0,
+        "due": "2026-01-01T00:00:00+00:00",
+        "last_review": "2026-01-01T00:00:00+00:00"
+      },
+      "rating": 3,
+      "now": "2026-01-01T00:00:00+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.731
+      },
+      "expected_retrievability_before": 1.0,
+      "expected_card": {
+        "card_id": 1,
+        "state": 2,
+        "step": null,
+        "stability": 2.735631889767984,
+        "difficulty": 4.9902283692968386,
+        "due": "2026-01-19T00:00:00+00:00",
+        "last_review": "2026-01-01T00:00:00+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 0.7336836918776554
+    },
+    {
+      "name": "pow_boundary_0731_18p5_p0",
+      "absent": false,
+      "card": {
+        "card_id": 1,
+        "state": 2,
+        "step": null,
+        "stability": 2.7356318897679843,
+        "difficulty": 5.0,
+        "due": "2026-01-01T00:00:00+00:00",
+        "last_review": "2026-01-01T00:00:00+00:00"
+      },
+      "rating": 3,
+      "now": "2026-01-01T00:00:00+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.731
+      },
+      "expected_retrievability_before": 1.0,
+      "expected_card": {
+        "card_id": 1,
+        "state": 2,
+        "step": null,
+        "stability": 2.7356318897679843,
+        "difficulty": 4.9902283692968386,
+        "due": "2026-01-19T00:00:00+00:00",
+        "last_review": "2026-01-01T00:00:00+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 0.7336836918776554
+    },
+    {
+      "name": "pow_boundary_0731_18p5_p1",
+      "absent": false,
+      "card": {
+        "card_id": 1,
+        "state": 2,
+        "step": null,
+        "stability": 2.7356318897679848,
+        "difficulty": 5.0,
+        "due": "2026-01-01T00:00:00+00:00",
+        "last_review": "2026-01-01T00:00:00+00:00"
+      },
+      "rating": 3,
+      "now": "2026-01-01T00:00:00+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.731
+      },
+      "expected_retrievability_before": 1.0,
+      "expected_card": {
+        "card_id": 1,
+        "state": 2,
+        "step": null,
+        "stability": 2.7356318897679848,
+        "difficulty": 4.9902283692968386,
+        "due": "2026-01-20T00:00:00+00:00",
+        "last_review": "2026-01-01T00:00:00+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 0.7283880855364062
+    },
+    {
+      "name": "pow_boundary_0731_18p5_p2",
+      "absent": false,
+      "card": {
+        "card_id": 1,
+        "state": 2,
+        "step": null,
+        "stability": 2.735631889767985,
+        "difficulty": 5.0,
+        "due": "2026-01-01T00:00:00+00:00",
+        "last_review": "2026-01-01T00:00:00+00:00"
+      },
+      "rating": 3,
+      "now": "2026-01-01T00:00:00+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.731
+      },
+      "expected_retrievability_before": 1.0,
+      "expected_card": {
+        "card_id": 1,
+        "state": 2,
+        "step": null,
+        "stability": 2.735631889767985,
+        "difficulty": 4.9902283692968386,
+        "due": "2026-01-20T00:00:00+00:00",
+        "last_review": "2026-01-01T00:00:00+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 0.7283880855364062
+    },
+    {
+      "name": "fractional_offset_pos_24h_minus_1us",
+      "absent": false,
+      "card": {
+        "card_id": 6001,
+        "state": 2,
+        "step": null,
+        "stability": 5.0,
+        "difficulty": 4.0,
+        "due": "2026-01-06T12:00:00+00:00:30.000001",
+        "last_review": "2026-01-01T12:00:00+00:00:30.000001"
+      },
+      "rating": 3,
+      "now": "2026-01-02T11:59:29.999998+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 1.0,
+      "expected_card": {
+        "card_id": 6001,
+        "state": 2,
+        "step": null,
+        "stability": 5.0,
+        "difficulty": 3.9912283692968384,
+        "due": "2026-01-07T11:59:29.999998+00:00",
+        "last_review": "2026-01-02T11:59:29.999998+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 0.9
+    },
+    {
+      "name": "fractional_offset_pos_24h_exact",
+      "absent": false,
+      "card": {
+        "card_id": 6001,
+        "state": 2,
+        "step": null,
+        "stability": 5.0,
+        "difficulty": 4.0,
+        "due": "2026-01-06T12:00:00+00:00:30.000001",
+        "last_review": "2026-01-01T12:00:00+00:00:30.000001"
+      },
+      "rating": 3,
+      "now": "2026-01-02T11:59:29.999999+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 0.9727695594804078,
+      "expected_card": {
+        "card_id": 6001,
+        "state": 2,
+        "step": null,
+        "stability": 8.814070946884396,
+        "difficulty": 3.9912283692968384,
+        "due": "2026-01-11T11:59:29.999999+00:00",
+        "last_review": "2026-01-02T11:59:29.999999+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 0.8985594430441833
+    },
+    {
+      "name": "fractional_offset_neg_24h_exact",
+      "absent": false,
+      "card": {
+        "card_id": 6002,
+        "state": 2,
+        "step": null,
+        "stability": 5.0,
+        "difficulty": 4.0,
+        "due": "2026-01-06T12:00:00-00:00:30.000001",
+        "last_review": "2026-01-01T12:00:00-00:00:30.000001"
+      },
+      "rating": 3,
+      "now": "2026-01-02T12:00:30.000001+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 0.9727695594804078,
+      "expected_card": {
+        "card_id": 6002,
+        "state": 2,
+        "step": null,
+        "stability": 8.814070946884396,
+        "difficulty": 3.9912283692968384,
+        "due": "2026-01-11T12:00:30.000001+00:00",
+        "last_review": "2026-01-02T12:00:30.000001+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 0.8985594430441833
+    },
+    {
+      "name": "fractional_offset_mixed_hmss",
+      "absent": false,
+      "card": {
+        "card_id": 6003,
+        "state": 2,
+        "step": null,
+        "stability": 5.0,
+        "difficulty": 4.0,
+        "due": "2026-01-06T12:00:00-23:59:59.999999",
+        "last_review": "2026-01-01T12:00:00+05:30:15.123456"
+      },
+      "rating": 3,
+      "now": "2026-01-02T06:29:44.876544+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 0.9727695594804078,
+      "expected_card": {
+        "card_id": 6003,
+        "state": 2,
+        "step": null,
+        "stability": 8.814070946884396,
+        "difficulty": 3.9912283692968384,
+        "due": "2026-01-11T06:29:44.876544+00:00",
+        "last_review": "2026-01-02T06:29:44.876544+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 0.8985594430441833
+    },
+    {
+      "name": "libm_default_retention_jan1_to_jan2_jan26",
+      "absent": false,
+      "card": {
+        "card_id": 1,
+        "state": 2,
+        "step": null,
+        "stability": 21.44,
+        "difficulty": 6.510074397818479,
+        "due": "2026-01-01T00:00:00+00:00",
+        "last_review": "2026-01-01T00:00:00+00:00"
+      },
+      "rating": 3,
+      "now": "2026-01-02T00:00:00+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 0.993129346953683,
+      "expected_card": {
+        "card_id": 1,
+        "state": 2,
+        "step": null,
+        "stability": 23.5,
+        "difficulty": 6.498792692717499,
+        "due": "2026-01-26T00:00:00+00:00",
+        "last_review": "2026-01-02T00:00:00+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 0.8985470874413728
+    },
+    {
+      "name": "libm_retention_070142_24d_jan25",
+      "absent": false,
+      "card": {
+        "card_id": 1,
+        "state": 2,
+        "step": null,
+        "stability": 2.6766218291834756,
+        "difficulty": 5.0,
+        "due": "2026-01-01T00:00:00+00:00",
+        "last_review": "2026-01-01T00:00:00+00:00"
+      },
+      "rating": 3,
+      "now": "2026-01-01T00:00:00+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.70142
+      },
+      "expected_retrievability_before": 1.0,
+      "expected_card": {
+        "card_id": 1,
+        "state": 2,
+        "step": null,
+        "stability": 2.6766218291834756,
+        "difficulty": 4.9902283692968386,
+        "due": "2026-01-25T00:00:00+00:00",
+        "last_review": "2026-01-01T00:00:00+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 0.703427331834545
+    },
+    {
+      "name": "libm_retention_070142_30d_jan31",
+      "absent": false,
+      "card": {
+        "card_id": 1,
+        "state": 2,
+        "step": null,
+        "stability": 3.3321210526569796,
+        "difficulty": 5.0,
+        "due": "2026-01-01T00:00:00+00:00",
+        "last_review": "2026-01-01T00:00:00+00:00"
+      },
+      "rating": 3,
+      "now": "2026-01-01T00:00:00+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.70142
+      },
+      "expected_retrievability_before": 1.0,
+      "expected_card": {
+        "card_id": 1,
+        "state": 2,
+        "step": null,
+        "stability": 3.3321210526569796,
+        "difficulty": 4.9902283692968386,
+        "due": "2026-01-31T00:00:00+00:00",
+        "last_review": "2026-01-01T00:00:00+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 0.7030290406526193
+    },
+    {
+      "name": "subsecond_only_offset_pos_24h_minus_1us",
+      "absent": false,
+      "card": {
+        "card_id": 6101,
+        "state": 2,
+        "step": null,
+        "stability": 5.0,
+        "difficulty": 5.0,
+        "due": "2026-01-01T00:00:00+00:00:00.000001",
+        "last_review": "2026-01-01T00:00:00+00:00:00.000001"
+      },
+      "rating": 3,
+      "now": "2026-01-01T23:59:59.999999+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 1.0,
+      "expected_card": {
+        "card_id": 6101,
+        "state": 2,
+        "step": null,
+        "stability": 5.0,
+        "difficulty": 4.9902283692968386,
+        "due": "2026-01-06T23:59:59.999999+00:00",
+        "last_review": "2026-01-01T23:59:59.999999+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 0.9
+    },
+    {
+      "name": "subsecond_only_offset_pos_24h_exact",
+      "absent": false,
+      "card": {
+        "card_id": 6101,
+        "state": 2,
+        "step": null,
+        "stability": 5.0,
+        "difficulty": 5.0,
+        "due": "2026-01-01T00:00:00+00:00:00.000001",
+        "last_review": "2026-01-01T00:00:00+00:00:00.000001"
+      },
+      "rating": 3,
+      "now": "2026-01-02T00:00:00+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 0.9727695594804078,
+      "expected_card": {
+        "card_id": 6101,
+        "state": 2,
+        "step": null,
+        "stability": 8.269203668758054,
+        "difficulty": 4.9902283692968386,
+        "due": "2026-01-10T00:00:00+00:00",
+        "last_review": "2026-01-02T00:00:00+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 0.9022576155282792
+    },
+    {
+      "name": "subsecond_only_offset_neg_24h_minus_1us",
+      "absent": false,
+      "card": {
+        "card_id": 6102,
+        "state": 2,
+        "step": null,
+        "stability": 5.0,
+        "difficulty": 5.0,
+        "due": "2026-01-01T00:00:00-00:00:00.000001",
+        "last_review": "2026-01-01T00:00:00-00:00:00.000001"
+      },
+      "rating": 3,
+      "now": "2026-01-01T23:59:59.999999+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 1.0,
+      "expected_card": {
+        "card_id": 6102,
+        "state": 2,
+        "step": null,
+        "stability": 5.0,
+        "difficulty": 4.9902283692968386,
+        "due": "2026-01-06T23:59:59.999999+00:00",
+        "last_review": "2026-01-01T23:59:59.999999+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 0.9
+    },
+    {
+      "name": "subsecond_only_offset_neg_24h_exact",
+      "absent": false,
+      "card": {
+        "card_id": 6102,
+        "state": 2,
+        "step": null,
+        "stability": 5.0,
+        "difficulty": 5.0,
+        "due": "2026-01-01T00:00:00-00:00:00.000001",
+        "last_review": "2026-01-01T00:00:00-00:00:00.000001"
+      },
+      "rating": 3,
+      "now": "2026-01-02T00:00:00+00:00",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.9
+      },
+      "expected_retrievability_before": 0.9727695594804078,
+      "expected_card": {
+        "card_id": 6102,
+        "state": 2,
+        "step": null,
+        "stability": 8.269203668758054,
+        "difficulty": 4.9902283692968386,
+        "due": "2026-01-10T00:00:00+00:00",
+        "last_review": "2026-01-02T00:00:00+00:00"
+      },
+      "expected_retrievability_after": 1.0,
+      "expected_retrievability_at_due": 0.9022576155282792
+    }
+  ],
+  "invalid_cases": [
+    {
+      "name": "malformed_null_card",
+      "absent": false,
+      "card": null,
+      "rating": 3,
+      "now": "2026-01-01T12:00:00Z"
+    },
+    {
+      "name": "malformed_array_card",
+      "absent": false,
+      "card": [],
+      "rating": 3,
+      "now": "2026-01-01T12:00:00Z"
+    },
+    {
+      "name": "malformed_missing_fields",
+      "absent": false,
+      "card": {
+        "state": 2
+      },
+      "rating": 3,
+      "now": "2026-01-01T12:00:00Z"
+    },
+    {
+      "name": "boolean_card_id",
+      "absent": false,
+      "card": {
+        "card_id": true,
+        "state": 2,
+        "step": null,
+        "stability": 2.0,
+        "difficulty": 5.0,
+        "due": "2026-01-02T00:00:00Z",
+        "last_review": "2026-01-01T00:00:00Z"
+      },
+      "rating": 3,
+      "now": "2026-01-01T12:00:00Z"
+    },
+    {
+      "name": "string_card_id",
+      "absent": false,
+      "card": {
+        "card_id": "123",
+        "state": 2,
+        "step": null,
+        "stability": 2.0,
+        "difficulty": 5.0,
+        "due": "2026-01-02T00:00:00Z",
+        "last_review": null
+      },
+      "rating": 3,
+      "now": "2026-01-01T12:00:00Z"
+    },
+    {
+      "name": "float_card_id",
+      "absent": false,
+      "card": {
+        "card_id": 1.5,
+        "state": 2,
+        "step": null,
+        "stability": 2.0,
+        "difficulty": 5.0,
+        "due": "2026-01-02T00:00:00Z",
+        "last_review": null
+      },
+      "rating": 3,
+      "now": "2026-01-01T12:00:00Z"
+    },
+    {
+      "name": "boolean_state",
+      "absent": false,
+      "card": {
+        "card_id": 1,
+        "state": true,
+        "step": 0,
+        "stability": null,
+        "difficulty": null,
+        "due": "2026-01-02T00:00:00Z",
+        "last_review": null
+      },
+      "rating": 3,
+      "now": "2026-01-01T12:00:00Z"
+    },
+    {
+      "name": "string_state",
+      "absent": false,
+      "card": {
+        "card_id": 1,
+        "state": "2",
+        "step": null,
+        "stability": 2.0,
+        "difficulty": 5.0,
+        "due": "2026-01-02T00:00:00Z",
+        "last_review": null
+      },
+      "rating": 3,
+      "now": "2026-01-01T12:00:00Z"
+    },
+    {
+      "name": "learning_null_step",
+      "absent": false,
+      "card": {
+        "card_id": 1,
+        "state": 1,
+        "step": null,
+        "stability": null,
+        "difficulty": null,
+        "due": "2026-01-02T00:00:00Z",
+        "last_review": null
+      },
+      "rating": 3,
+      "now": "2026-01-01T12:00:00Z"
+    },
+    {
+      "name": "learning_negative_step",
+      "absent": false,
+      "card": {
+        "card_id": 1,
+        "state": 1,
+        "step": -1,
+        "stability": null,
+        "difficulty": null,
+        "due": "2026-01-02T00:00:00Z",
+        "last_review": null
+      },
+      "rating": 3,
+      "now": "2026-01-01T12:00:00Z"
+    },
+    {
+      "name": "review_non_null_step",
+      "absent": false,
+      "card": {
+        "card_id": 1,
+        "state": 2,
+        "step": 0,
+        "stability": 2.0,
+        "difficulty": 5.0,
+        "due": "2026-01-02T00:00:00Z",
+        "last_review": null
+      },
+      "rating": 3,
+      "now": "2026-01-01T12:00:00Z"
+    },
+    {
+      "name": "relearning_null_step",
+      "absent": false,
+      "card": {
+        "card_id": 1,
+        "state": 3,
+        "step": null,
+        "stability": 2.0,
+        "difficulty": 5.0,
+        "due": "2026-01-02T00:00:00Z",
+        "last_review": null
+      },
+      "rating": 3,
+      "now": "2026-01-01T12:00:00Z"
+    },
+    {
+      "name": "naive_card_due",
+      "absent": false,
+      "card": {
+        "card_id": 1,
+        "state": 2,
+        "step": null,
+        "stability": 2.0,
+        "difficulty": 5.0,
+        "due": "2026-01-02T00:00:00",
+        "last_review": null
+      },
+      "rating": 3,
+      "now": "2026-01-01T12:00:00Z"
+    },
+    {
+      "name": "empty_string_last_review",
+      "absent": false,
+      "card": {
+        "card_id": 1,
+        "state": 2,
+        "step": null,
+        "stability": 2.0,
+        "difficulty": 5.0,
+        "due": "2026-01-02T00:00:00Z",
+        "last_review": ""
+      },
+      "rating": 3,
+      "now": "2026-01-01T12:00:00Z"
+    },
+    {
+      "name": "naive_review_time",
+      "absent": true,
+      "card": null,
+      "rating": 3,
+      "now": "2026-01-01T12:00:00"
+    },
+    {
+      "name": "non_utc_review_time",
+      "absent": true,
+      "card": null,
+      "rating": 3,
+      "now": "2026-01-01T12:00:00+02:00"
+    },
+    {
+      "name": "unsupported_rating_easy",
+      "absent": true,
+      "card": null,
+      "rating": 4,
+      "now": "2026-01-01T12:00:00Z"
+    },
+    {
+      "name": "unsupported_rating_zero",
+      "absent": true,
+      "card": null,
+      "rating": 0,
+      "now": "2026-01-01T12:00:00Z"
+    },
+    {
+      "name": "retention_zero",
+      "absent": true,
+      "card": null,
+      "rating": 3,
+      "now": "2026-01-01T12:00:00Z",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 0.0
+      }
+    },
+    {
+      "name": "retention_one",
+      "absent": true,
+      "card": null,
+      "rating": 3,
+      "now": "2026-01-01T12:00:00Z",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": 1.0
+      }
+    },
+    {
+      "name": "retention_nan",
+      "absent": true,
+      "card": null,
+      "rating": 3,
+      "now": "2026-01-01T12:00:00Z",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": "nan"
+      }
+    },
+    {
+      "name": "retention_inf",
+      "absent": true,
+      "card": null,
+      "rating": 3,
+      "now": "2026-01-01T12:00:00Z",
+      "settings": {
+        "learning_steps": 5,
+        "relearn_steps": 2,
+        "target_retention": "inf"
+      }
+    },
+    {
+      "name": "date_overflow_step",
+      "absent": true,
+      "card": null,
+      "rating": 3,
+      "now": "9999-12-31T23:59:30Z"
+    },
+    {
+      "name": "date_overflow_days",
+      "absent": true,
+      "card": null,
+      "rating": 3,
+      "now": "9999-12-30T12:00:00Z",
+      "settings": {
+        "learning_steps": 1,
+        "relearn_steps": 1,
+        "target_retention": 0.9
+      }
+    },
+    {
+      "name": "date_underflow_offset",
+      "absent": false,
+      "card": {
+        "card_id": 1,
+        "state": 2,
+        "step": null,
+        "stability": 2.0,
+        "difficulty": 5.0,
+        "due": "0001-01-01T00:00:00+02:00",
+        "last_review": null
+      },
+      "rating": 3,
+      "now": "2026-01-01T12:00:00Z"
+    },
+    {
+      "name": "non_utc_fractional_review_time",
+      "absent": true,
+      "card": null,
+      "rating": 3,
+      "now": "2026-01-01T12:00:00+00:00:30.000001"
+    },
+    {
+      "name": "empty_fractional_offset",
+      "absent": false,
+      "card": {
+        "card_id": 1,
+        "state": 2,
+        "step": null,
+        "stability": 2.0,
+        "difficulty": 5.0,
+        "due": "2026-01-01T12:00:00+00:00:30.",
+        "last_review": null
+      },
+      "rating": 3,
+      "now": "2026-01-01T12:00:00Z"
+    },
+    {
+      "name": "fractional_minutes_offset",
+      "absent": false,
+      "card": {
+        "card_id": 1,
+        "state": 2,
+        "step": null,
+        "stability": 2.0,
+        "difficulty": 5.0,
+        "due": "2026-01-01T12:00:00+00:00.5",
+        "last_review": null
+      },
+      "rating": 3,
+      "now": "2026-01-01T12:00:00Z"
+    },
+    {
+      "name": "fractional_offset_underflow",
+      "absent": false,
+      "card": {
+        "card_id": 1,
+        "state": 2,
+        "step": null,
+        "stability": 2.0,
+        "difficulty": 5.0,
+        "due": "0001-01-01T00:00:30+00:00:30.000001",
+        "last_review": null
+      },
+      "rating": 3,
+      "now": "2026-01-01T12:00:00Z"
+    },
+    {
+      "name": "fractional_offset_overflow",
+      "absent": false,
+      "card": {
+        "card_id": 1,
+        "state": 2,
+        "step": null,
+        "stability": 2.0,
+        "difficulty": 5.0,
+        "due": "9999-12-31T23:59:29.999999-00:00:30.000001",
+        "last_review": null
+      },
+      "rating": 3,
+      "now": "2026-01-01T12:00:00Z"
+    },
+    {
+      "name": "non_utc_submicrosecond_pos_review_time",
+      "absent": true,
+      "card": null,
+      "rating": 3,
+      "now": "2026-01-01T00:00:00+00:00:00.0000001"
+    },
+    {
+      "name": "non_utc_submicrosecond_neg_review_time",
+      "absent": true,
+      "card": null,
+      "rating": 3,
+      "now": "2026-01-01T00:00:00-00:00:00.0000001"
+    }
+  ]
+}

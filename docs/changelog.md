@@ -74,6 +74,14 @@
 - Add [`chordgen-blood check`](commands/check.md) for read-only dictionary,
   keyboard, binding and progress diagnostics. Standalone commands reject
   CSV records whose cell count differs from the header.
+- Add a pure native FSRS 6.3.1 scheduling and retrievability module in Blood
+  (`blood/src/fsrs.blood`) using the host C math library `pow` for exact
+  rounding parity, with strict card/setting/timestamp validation, large
+  integer `card_id` (up to Python's 4,300-digit JSON limit) and unknown-field
+  preservation, deterministic UTC epoch-millisecond IDs for new cards, and
+  fixed-time parity tests proving bidirectional `Card.from_dict`
+  interoperability with Python. Interactive `learn` continues to run through
+  Python.
 
 ## v2.3.0
 

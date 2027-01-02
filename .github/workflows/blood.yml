@@ -33,4 +33,4 @@ jobs:
       - name: Compare standalone and Python generation
         run: |
           uv run --frozen --extra dev python -m nltk.downloader -q wordnet wordnet_ic sentiwordnet
-          uv run --frozen --extra dev pytest -q tests/test_blood.py
+          uv run --frozen --extra dev pytest -q tests/test_blood.py tests/test_blood_fsrs.py

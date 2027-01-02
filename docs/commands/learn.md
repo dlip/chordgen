@@ -116,3 +116,37 @@ Relevant `config.yaml` knobs (under `learn`):
 | `target_retention`  | 0.9     | FSRS desired retention rate; affects long-term interval lengths.                            |
 | `slow_wpm_fraction` | 0.7     | Fraction of the rolling-median WPM under which a word is graded `Hard`.                     |
 | `slow_min_samples`  | 20      | Minimum WPM samples collected before slow-grading kicks in.                                 |
+
+### Native FSRS scheduling
+
+Interactive `chordgen learn` still runs in Python. The standalone Blood
+codebase includes a pure native FSRS 6.3.1 scheduling module
+(`blood/src/fsrs.blood`) matching Python's `fsrs` 6.3.1 behavior (default
+parameters, stability/difficulty bounds, 1–36500 day ties-to-even intervals,
+at least one one-minute step per sequence, and no fuzzing) with no runtime
+Python, file I/O, process spawning, or wall-clock access. Exponentiation calls
+the host C math library `pow` through a narrow FFI binding (`symbols: ["pow"]`)
+so rounding matches the host CPython `libm`.
+
+- Native scheduling consumes an optional full FSRS card JSON object, an
+  explicit UTC review instant, an `Again`/`Hard`/`Good` rating, and the
+  `learn` step/retention settings, returning an updated card JSON object
+  compatible with Python's `Card.from_dict` (and vice versa) as well as
+  retrievability at a supplied UTC instant.
+- Existing integer `card_id` values (up to Python's 4,300-digit default JSON
+  integer limit) and unknown JSON fields are preserved unchanged across
+  reviews.
+- New cards derive `card_id` deterministically from the explicit review
+  instant's UTC epoch milliseconds without reading the wall clock or
+  sleeping, so two new cards created at identical UTC milliseconds receive
+  the same `card_id` unless distinct instants or pre-assigned IDs are
+  supplied.
+- Saved card timestamps accept timezone-aware ISO 8601 offsets (including
+  Python `datetime.isoformat()` fractional-second offsets, mirroring Python
+  3.11's `Card.from_dict` treatment of signed subsecond-only offsets as UTC),
+  while explicit review instants strictly require a zero UTC offset (rejecting
+  any nonzero offset digit, even beyond microsecond precision).
+- Malformed cards, naive or non-UTC review instants, non-finite or
+  out-of-range retention settings, unsupported ratings (including `Easy`),
+  and out-of-range due dates fail validation without mutating the caller's
+  inputs.

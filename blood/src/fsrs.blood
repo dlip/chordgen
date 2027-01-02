@@ -1,0 +1,1235 @@
+namespace chordgen
+
+// Pure FSRS 6.3.1 scheduling (docs/design/practice.md: Native FSRS scheduling).
+// Independent of terminal I/O, file access, session quotas, and the wall clock.
+//
+// New cards assign `card_id` deterministically from the explicit review
+// instant's UTC epoch milliseconds (`epoch_us / 1000`). Because this module
+// never reads the wall clock or sleeps, two new cards created at identical
+// UTC milliseconds receive the same `card_id`; callers that need unique IDs
+// at the same millisecond must supply distinct instants or pre-assigned IDs.
+
+priv const FSRS_W0: f64 = 0.212
+priv const FSRS_W1: f64 = 1.2931
+priv const FSRS_W2: f64 = 2.3065
+// w[3] = 8.2956 (Easy initial stability; Easy is not supported by Chordgen)
+priv const FSRS_W4: f64 = 6.4133
+priv const FSRS_W5: f64 = 0.8334
+priv const FSRS_W6: f64 = 3.0194
+priv const FSRS_W7: f64 = 0.001
+priv const FSRS_W8: f64 = 1.8722
+priv const FSRS_W9: f64 = 0.1666
+priv const FSRS_W10: f64 = 0.796
+priv const FSRS_W11: f64 = 1.4835
+priv const FSRS_W12: f64 = 0.0614
+priv const FSRS_W13: f64 = 0.2629
+priv const FSRS_W14: f64 = 1.6483
+priv const FSRS_W15: f64 = 0.6014
+priv const FSRS_W17: f64 = 0.5425
+priv const FSRS_W18: f64 = 0.0912
+priv const FSRS_W19: f64 = 0.0658
+priv const FSRS_DECAY: f64 = -0.1542
+
+priv const FSRS_STABILITY_MIN: f64 = 0.001
+priv const FSRS_MIN_DIFFICULTY: f64 = 1.0
+priv const FSRS_MAX_DIFFICULTY: f64 = 10.0
+priv const FSRS_MAX_INTERVAL_DAYS: i64 = 36500
+
+priv const US_PER_SECOND: i64 = 1000000
+priv const US_PER_MINUTE: i64 = 60000000
+priv const US_PER_DAY: i64 = 86400000000
+
+// Python datetime UTC bounds: 0001-01-01T00:00:00.000000Z .. 9999-12-31T23:59:59.999999Z.
+priv const MIN_UTC_DAYS: i64 = -719162
+priv const MAX_UTC_DAYS: i64 = 2932896
+priv const MIN_UTC_US: i64 = -62135596800000000
+priv const MAX_UTC_US: i64 = 253402300799999999
+
+@derive(Copy, Eq)
+enum FsrsState { Learning, Review, Relearning }
+
+@derive(Copy, Eq)
+enum FsrsRating { Again, Hard, Good }
+
+@derive(Copy, Eq)
+struct FsrsSettings {
+    learning_steps: i64 = 5
+    relearn_steps: i64 = 2
+    target_retention: f64 = 0.9
+}
+
+@derive(Copy, Eq, Ord)
+struct UtcInstant {
+    epoch_us: i64
+}
+
+struct FsrsCard {
+    fields: Map<str, std.json.Value>
+    state: FsrsState
+    step: Option<u64>
+    stability: Option<f64>
+    difficulty: Option<f64>
+    due: UtcInstant
+    last_review: Option<UtcInstant>
+}
+
+priv fn FsrsState.code(state: FsrsState) -> u64 {
+    match state {
+        .Learning => 1,
+        .Review => 2,
+        .Relearning => 3,
+    }
+}
+
+priv fn fsrs_rating(code: i64) -> FsrsRating fails { Invalid } {
+    match code {
+        1 => .Again,
+        2 => .Hard,
+        3 => .Good,
+        _ => { fail Invalid { message: "Unsupported FSRS rating $code" } },
+    }
+}
+
+priv fn fsrs_rating_name(name: str) -> FsrsRating fails { Invalid } {
+    match std.text.lower(name) {
+        "again" => .Again,
+        "hard" => .Hard,
+        "good" => .Good,
+        _ => { fail Invalid { message: "Unsupported FSRS rating '$name'" } },
+    }
+}
+
+priv fn rating_value(rating: FsrsRating) -> i64 {
+    match rating {
+        .Again => 1,
+        .Hard => 2,
+        .Good => 3,
+    }
+}
+
+priv fn fsrs_settings_from_config(cfg: Settings) -> FsrsSettings fails { Invalid } {
+    let settings = FsrsSettings {
+        learning_steps: cfg.integer("learn.learning_steps")?,
+        relearn_steps: cfg.integer("learn.relearn_steps")?,
+        target_retention: cfg.number("learn.target_retention")?,
+    }
+    let _ = validated_settings(settings)?
+    settings
+}
+
+priv fn validated_settings(settings: FsrsSettings) -> (u64, u64, f64) fails { Invalid } {
+    let retention = settings.target_retention
+    if !std.f64.is_finite(retention) || retention <= 0.0 || retention >= 1.0 {
+        fail Invalid { message: "FSRS target_retention must be finite and between 0 and 1" }
+    }
+    // Match chordgen.srs.make_scheduler: at least one 1-minute step per sequence.
+    let learn_steps = if settings.learning_steps < 1 { 1u64 } else { settings.learning_steps.to_u64() }
+    let relearn_steps = if settings.relearn_steps < 1 { 1u64 } else { settings.relearn_steps.to_u64() }
+    (learn_steps, relearn_steps, retention)
+}
+
+priv fn floor_div_i64(a: i64, b: i64) -> i64 {
+    let q = a / b
+    let r = a % b
+    if r < 0 { q - 1 } else { q }
+}
+
+priv fn checked_instant(t: UtcInstant) -> UtcInstant fails { Invalid } {
+    if t.epoch_us < MIN_UTC_US || t.epoch_us > MAX_UTC_US {
+        fail Invalid { message: "UTC instant out of supported range (0001..9999)" }
+    }
+    t
+}
+
+priv fn UtcInstant.epoch_ms(t: UtcInstant) -> i64 {
+    t.epoch_us / 1000
+}
+
+priv fn parse_digits(s: str, start: u64, count: u64) -> i64 fails { Invalid } {
+    if start + count > s.len() { fail Invalid { message: "Malformed ISO datetime" } }
+    let value = 0i64
+    for i in start..(start + count) {
+        let ch = s.byte(i)
+        if !std.text.is_ascii_digit(ch) { fail Invalid { message: "Malformed ISO datetime" } }
+        value = value * 10 + (ch.to_i64() - 48)
+    }
+    value
+}
+
+priv fn parse_fraction_us(s: str, start: u64, label: str) -> (i64, u64, bool) fails { Invalid } {
+    let pos = start
+    let nonzero = false
+    while pos < s.len() && std.text.is_ascii_digit(s.byte(pos)) {
+        if s.byte(pos) != '0' { nonzero = true }
+        pos += 1
+    }
+    let frac_len = pos - start
+    if frac_len == 0 { fail Invalid { message: "Empty fractional seconds in $label" } }
+    let micro = 0i64
+    let scale = 100000i64
+    let take = std.num.min(6u64, frac_len)
+    for i in 0..take {
+        micro += (s.byte(start + i).to_i64() - 48) * scale
+        scale = scale / 10
+    }
+    (micro, pos, nonzero)
+}
+
+priv fn parse_aware_instant(text: str, require_utc: bool) -> UtcInstant fails { Invalid } {
+    if !std.text.is_ascii(text) || text.len() < 20 {
+        fail Invalid { message: "Invalid ISO datetime '$text'" }
+    }
+    if text.byte(4) != '-' || text.byte(7) != '-' {
+        fail Invalid { message: "Invalid ISO date in '$text'" }
+    }
+    let sep = text.byte(10)
+    if sep != 'T' && sep != 't' && sep != ' ' {
+        fail Invalid { message: "Invalid ISO separator in '$text'" }
+    }
+    if text.byte(13) != ':' || text.byte(16) != ':' {
+        fail Invalid { message: "Invalid ISO time in '$text'" }
+    }
+    let year = parse_digits(text, 0, 4)?
+    let month = parse_digits(text, 5, 2)?
+    let day = parse_digits(text, 8, 2)?
+    let hour = parse_digits(text, 11, 2)?
+    let minute = parse_digits(text, 14, 2)?
+    let second = parse_digits(text, 17, 2)?
+    if year < 1 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31 {
+        fail Invalid { message: "Invalid calendar date in '$text'" }
+    }
+    if hour > 23 || minute > 59 || second > 59 {
+        fail Invalid { message: "Invalid clock time in '$text'" }
+    }
+    let date = try {
+        std.time.parse_date(text[0..10])?
+    } catch {
+        std.Malformed { .. } => { fail Invalid { message: "Invalid calendar date in '$text'" } },
+    }
+    let pos = 19u64
+    let micro = 0i64
+    if pos < text.len() && (text.byte(pos) == '.' || text.byte(pos) == ',') {
+        let (parsed_micro, next_pos, _) = parse_fraction_us(text, pos + 1, "'$text'")?
+        micro = parsed_micro
+        pos = next_pos
+    }
+    if pos >= text.len() {
+        fail Invalid { message: "Timezone-naive datetime is not allowed: '$text'" }
+    }
+    let tz_char = text.byte(pos)
+    let offset_us = 0i64
+    if tz_char == 'Z' || tz_char == 'z' {
+        if pos + 1 != text.len() {
+            fail Invalid { message: "Unexpected trailing text in '$text'" }
+        }
+    } else if tz_char == '+' || tz_char == '-' {
+        let sign = if tz_char == '-' { -1i64 } else { 1i64 }
+        let rest = text[(pos + 1)..]
+        let oh = 0i64
+        let om = 0i64
+        let os = 0i64
+        let o_micro = 0i64
+        let o_nonzero = false
+        let has_sec = false
+        let end = 0u64
+        if rest.len() >= 8 && rest.byte(2) == ':' && rest.byte(5) == ':' {
+            oh = parse_digits(rest, 0, 2)?
+            om = parse_digits(rest, 3, 2)?
+            os = parse_digits(rest, 6, 2)?
+            has_sec = true
+            end = 8
+        } else if rest.len() >= 6 && rest.byte(2) != ':' && std.text.is_ascii_digit(rest.byte(4)) {
+            oh = parse_digits(rest, 0, 2)?
+            om = parse_digits(rest, 2, 2)?
+            os = parse_digits(rest, 4, 2)?
+            has_sec = true
+            end = 6
+        } else if rest.len() == 5 && rest.byte(2) == ':' {
+            oh = parse_digits(rest, 0, 2)?
+            om = parse_digits(rest, 3, 2)?
+            end = 5
+        } else if rest.len() == 4 {
+            oh = parse_digits(rest, 0, 2)?
+            om = parse_digits(rest, 2, 2)?
+            end = 4
+        } else if rest.len() == 2 {
+            oh = parse_digits(rest, 0, 2)?
+            end = 2
+        } else {
+            fail Invalid { message: "Invalid timezone offset in '$text'" }
+        }
+        if end < rest.len() {
+            if !has_sec || (rest.byte(end) != '.' && rest.byte(end) != ',') {
+                fail Invalid { message: "Invalid timezone offset in '$text'" }
+            }
+            let (parsed_om, next_end, frac_nonzero) = parse_fraction_us(rest, end + 1, "'$text'")?
+            if next_end != rest.len() {
+                fail Invalid { message: "Unexpected trailing text in timezone offset of '$text'" }
+            }
+            o_micro = parsed_om
+            o_nonzero = frac_nonzero
+        }
+        if oh > 23 || om > 59 || os > 59 {
+            fail Invalid { message: "Timezone offset out of range in '$text'" }
+        }
+        if require_utc {
+            if oh != 0 || om != 0 || os != 0 || o_nonzero {
+                fail Invalid { message: "Datetime must be UTC: '$text'" }
+            }
+            offset_us = 0
+        } else if oh == 0 && om == 0 && os == 0 {
+            // Mirror Python 3.11 Card.from_dict (datetime.fromisoformat), which
+            // treats signed subsecond-only offsets (+/-00:00:00.uuuuuu) as UTC.
+            offset_us = 0
+        } else {
+            offset_us = sign * ((oh * 3600 + om * 60 + os) * US_PER_SECOND + o_micro)
+        }
+    } else {
+        fail Invalid { message: "Invalid timezone suffix in '$text'" }
+    }
+    let days = std.time.days_from_civil(date)
+    let epoch_us = days * US_PER_DAY + (hour * 3600 + minute * 60 + second) * US_PER_SECOND + micro - offset_us
+    checked_instant(UtcInstant { epoch_us })?
+}
+
+priv fn parse_utc_instant(text: str) -> UtcInstant fails { Invalid } {
+    parse_aware_instant(text, true)?
+}
+
+priv fn push_two(mut out: str, n: i64) {
+    if n < 10 { out.push("0") }
+    std.text.push_i64(mut out, n)
+}
+
+priv fn push_six(mut out: str, n: i64) {
+    let div = 100000i64
+    let rem = n
+    while div >= 1 {
+        std.text.push_i64(mut out, rem / div)
+        rem = rem % div
+        div = div / 10
+    }
+}
+
+priv fn format_utc_instant(t: UtcInstant) -> str fails { Invalid } {
+    let checked = checked_instant(t)?
+    let days = floor_div_i64(checked.epoch_us, US_PER_DAY)
+    if days < MIN_UTC_DAYS || days > MAX_UTC_DAYS {
+        fail Invalid { message: "UTC date out of supported range" }
+    }
+    let rem_us = checked.epoch_us - days * US_PER_DAY
+    let date = std.time.civil_from_days(days)
+    let total_sec = rem_us / US_PER_SECOND
+    let micro = rem_us % US_PER_SECOND
+    let hour = total_sec / 3600
+    let minute = (total_sec % 3600) / 60
+    let second = total_sec % 60
+    let out = ""
+    std.time.push_date(mut out, date)
+    out.push("T")
+    push_two(mut out, hour)
+    out.push(":")
+    push_two(mut out, minute)
+    out.push(":")
+    push_two(mut out, second)
+    if micro > 0 {
+        out.push(".")
+        push_six(mut out, micro)
+    }
+    out.push("+00:00")
+    out
+}
+
+// Strict integer validation for JSON card fields (rejects booleans, strings,
+// floats, scientific notation, and oversized integer digit strings).
+priv fn is_strict_json_int(value: std.json.Value) -> bool {
+    if !value.is_number() { return false }
+    let raw = value.encode()
+    let start = if raw.starts_with("-") { 1u64 } else { 0u64 }
+    if raw.len() <= start || raw.len() - start > 4300 { return false }
+    for i in start..raw.len() {
+        if !std.text.is_ascii_digit(raw.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn strict_u64(value: std.json.Value, label: str) -> u64 fails { Invalid } {
+    if !is_strict_json_int(value) {
+        fail Invalid { message: "FSRS card $label must be a nonnegative integer" }
+    }
+    let .Some(n) = value.as_u64() else {
+        fail Invalid { message: "FSRS card $label must be a nonnegative integer" }
+    }
+    n
+}
+
+priv fn strict_finite_f64(value: std.json.Value, label: str) -> f64 fails { Invalid } {
+    if !value.is_number() {
+        fail Invalid { message: "FSRS card $label must be a finite number" }
+    }
+    let .Some(n) = value.as_f64() else {
+        fail Invalid { message: "FSRS card $label must be a finite number" }
+    }
+    if !std.f64.is_finite(n) {
+        fail Invalid { message: "FSRS card $label must be a finite number" }
+    }
+    n
+}
+
+priv fn fsrs_parse_card(value: std.json.Value) -> FsrsCard fails { Invalid } {
+    if !value.is_object() {
+        fail Invalid { message: "FSRS card must be a JSON object" }
+    }
+    let fields = try {
+        std.json.decode<Map<str, std.json.Value>>(value.encode())?
+    } catch {
+        std.json.Bad { .. } => { fail Invalid { message: "Malformed FSRS card JSON" } },
+    }
+    for key in ["card_id", "state", "step", "stability", "difficulty", "due", "last_review"] {
+        if !fields.contains(key) {
+            fail Invalid { message: "FSRS card missing required field '$key'" }
+        }
+    }
+    let card_id = fields.lookup("card_id") ?? .Null
+    if !is_strict_json_int(card_id) {
+        fail Invalid { message: "FSRS card card_id must be a JSON integer" }
+    }
+    let state_raw = fields.lookup("state") ?? .Null
+    let state_code = strict_u64(state_raw, "state")?
+    let state = match state_code {
+        1 => FsrsState.Learning,
+        2 => FsrsState.Review,
+        3 => FsrsState.Relearning,
+        _ => { fail Invalid { message: "FSRS card state must be 1, 2, or 3" } },
+    }
+    let step_raw = fields.lookup("step") ?? .Null
+    let step: Option<u64> = match state {
+        .Review => {
+            if !step_raw.is_null() {
+                fail Invalid { message: "FSRS Review card step must be null" }
+            }
+            .None
+        },
+        .Learning | .Relearning => .Some(strict_u64(step_raw, "step")?),
+    }
+    let stab_raw = fields.lookup("stability") ?? .Null
+    let diff_raw = fields.lookup("difficulty") ?? .Null
+    let stability: Option<f64> = if stab_raw.is_null() {
+        .None
+    } else {
+        let s = strict_finite_f64(stab_raw, "stability")?
+        if s <= 0.0 { fail Invalid { message: "FSRS card stability must be positive" } }
+        .Some(s)
+    }
+    let difficulty: Option<f64> = if diff_raw.is_null() {
+        .None
+    } else {
+        let d = strict_finite_f64(diff_raw, "difficulty")?
+        if d < FSRS_MIN_DIFFICULTY || d > FSRS_MAX_DIFFICULTY {
+            fail Invalid { message: "FSRS card difficulty must be in [1, 10]" }
+        }
+        .Some(d)
+    }
+    match state {
+        .Review | .Relearning => {
+            if stability.is_none() || difficulty.is_none() {
+                fail Invalid { message: "FSRS Review/Relearning card requires stability and difficulty" }
+            }
+        },
+        .Learning => {
+            if stability.is_some() != difficulty.is_some() {
+                fail Invalid { message: "FSRS Learning card stability and difficulty must both be null or numeric" }
+            }
+        },
+    }
+    let due_raw = fields.lookup("due") ?? .Null
+    let .Some(due_str) = due_raw.as_str() else {
+        fail Invalid { message: "FSRS card due must be an ISO datetime string" }
+    }
+    let due = parse_aware_instant(due_str, false)?
+    let last_raw = fields.lookup("last_review") ?? .Null
+    let last_review: Option<UtcInstant> = if last_raw.is_null() {
+        .None
+    } else {
+        let .Some(last_str) = last_raw.as_str() else {
+            fail Invalid { message: "FSRS card last_review must be an ISO datetime string or null" }
+        }
+        .Some(parse_aware_instant(last_str, false)?)
+    }
+    FsrsCard { fields, state, step, stability, difficulty, due, last_review }
+}
+
+priv fn new_fsrs_card(now: UtcInstant) -> FsrsCard {
+    let fields = Map.new<str, std.json.Value>()
+    fields.insert("card_id", std.json.Value.from_i64(now.epoch_ms()))
+    fields.insert("state", std.json.Value.from_u64(1))
+    fields.insert("step", std.json.Value.from_u64(0))
+    fields.insert("stability", .Null)
+    fields.insert("difficulty", .Null)
+    fields.insert("due", .Null)
+    fields.insert("last_review", .Null)
+    FsrsCard {
+        fields,
+        state: .Learning,
+        step: .Some(0),
+        stability: .None,
+        difficulty: .None,
+        due: now,
+        last_review: .None,
+    }
+}
+
+priv fn FsrsCard.to_json_value(card: FsrsCard) -> std.json.Value fails { Invalid } {
+    let out = card.fields.clone()
+    out.insert("state", std.json.Value.from_u64(card.state.code()))
+    let step_val: std.json.Value = match card.step {
+        .Some(n) => std.json.Value.from_u64(n),
+        .None => .Null,
+    }
+    out.insert("step", step_val)
+    let stab_val: std.json.Value = match card.stability {
+        .Some(s) => {
+            if !std.f64.is_finite(s) { fail Invalid { message: "Non-finite stability" } }
+            std.json.Value.from_f64(s)
+        },
+        .None => .Null,
+    }
+    out.insert("stability", stab_val)
+    let diff_val: std.json.Value = match card.difficulty {
+        .Some(d) => {
+            if !std.f64.is_finite(d) { fail Invalid { message: "Non-finite difficulty" } }
+            std.json.Value.from_f64(d)
+        },
+        .None => .Null,
+    }
+    out.insert("difficulty", diff_val)
+    out.insert("due", .Str(format_utc_instant(card.due)?))
+    let last_val: std.json.Value = match card.last_review {
+        .Some(t) => .Str(format_utc_instant(t)?),
+        .None => .Null,
+    }
+    out.insert("last_review", last_val)
+    try {
+        std.json.Value.parse(std.json.encode(out))?
+    } catch {
+        std.json.Bad { .. } => { fail Invalid { message: "Failed to serialize FSRS card JSON" } },
+    }
+}
+
+// --- Narrow host libm pow binding for exact CPython libm parity ---
+// CPython's `**` calls the host C math library `pow(double, double)` directly.
+// Binding that single symbol keeps Blood and Python bit-for-bit aligned across
+// half-integer day rounding boundaries without unsafe code or wall-clock/IO access.
+
+extern service Libm {
+    fn pow(x: f64, y: f64) -> f64 = "pow"
+}
+
+priv fn fsrs_pow(x: f64, y: f64) -> f64 needs { Libm } {
+    Libm.pow(x, y)
+}
+
+// --- FSRS 6.3.1 mathematical model ---
+
+priv fn fsrs_factor() -> f64 needs { Libm } {
+    fsrs_pow(0.9, 1.0 / FSRS_DECAY) - 1.0
+}
+
+priv fn clamp_stability(s: f64) -> f64 {
+    std.f64.max(s, FSRS_STABILITY_MIN)
+}
+
+priv fn clamp_difficulty(d: f64) -> f64 {
+    std.f64.clamp(d, FSRS_MIN_DIFFICULTY, FSRS_MAX_DIFFICULTY)
+}
+
+priv fn initial_stability(rating: FsrsRating) -> f64 {
+    let raw = match rating {
+        .Again => FSRS_W0,
+        .Hard => FSRS_W1,
+        .Good => FSRS_W2,
+    }
+    clamp_stability(raw)
+}
+
+priv fn initial_difficulty_code(code: i64, clamp: bool) -> f64 needs { Libm } {
+    let d = FSRS_W4 - fsrs_pow(std.f64.E, FSRS_W5 * (code - 1).to_f64()) + 1.0
+    if clamp { clamp_difficulty(d) } else { d }
+}
+
+priv fn short_term_stability(stability: f64, rating: FsrsRating) -> f64 needs { Libm } {
+    let r = rating_value(rating).to_f64()
+    let inc = fsrs_pow(std.f64.E, FSRS_W17 * (r - 3.0 + FSRS_W18)) *
+        fsrs_pow(stability, -FSRS_W19)
+    let bounded = match rating {
+        .Good => std.f64.max(inc, 1.0),
+        .Again | .Hard => inc,
+    }
+    clamp_stability(stability * bounded)
+}
+
+priv fn next_difficulty(difficulty: f64, rating: FsrsRating) -> f64 needs { Libm } {
+    let r = rating_value(rating).to_f64()
+    // Mean reversion always targets Rating.Easy (4) without clamping.
+    let arg_1 = initial_difficulty_code(4, false)
+    let delta_d = -(FSRS_W6 * (r - 3.0))
+    let arg_2 = difficulty + (10.0 - difficulty) * delta_d / 9.0
+    let next_d = FSRS_W7 * arg_1 + (1.0 - FSRS_W7) * arg_2
+    clamp_difficulty(next_d)
+}
+
+priv fn card_retrievability_value(stability: Option<f64>, last_review: Option<UtcInstant>, now: UtcInstant) -> f64 needs { Libm } {
+    let .Some(s) = stability else { return 0.0 }
+    let .Some(lr) = last_review else { return 0.0 }
+    let elapsed_days = std.num.max(0i64, floor_div_i64(now.epoch_us - lr.epoch_us, US_PER_DAY))
+    fsrs_pow(1.0 + fsrs_factor() * elapsed_days.to_f64() / s, FSRS_DECAY)
+}
+
+priv fn next_forget_stability(difficulty: f64, stability: f64, retrievability: f64) -> f64 needs { Libm } {
+    let long_term = FSRS_W11 *
+        fsrs_pow(difficulty, -FSRS_W12) *
+        (fsrs_pow(stability + 1.0, FSRS_W13) - 1.0) *
+        fsrs_pow(std.f64.E, (1.0 - retrievability) * FSRS_W14)
+    let short_term = stability / fsrs_pow(std.f64.E, FSRS_W17 * FSRS_W18)
+    std.f64.min(long_term, short_term)
+}
+
+priv fn next_recall_stability(difficulty: f64, stability: f64, retrievability: f64, rating: FsrsRating) -> f64 needs { Libm } {
+    let hard_penalty = match rating {
+        .Hard => FSRS_W15,
+        .Again | .Good => 1.0,
+    }
+    stability * (
+        1.0 +
+        fsrs_pow(std.f64.E, FSRS_W8) *
+        (11.0 - difficulty) *
+        fsrs_pow(stability, -FSRS_W9) *
+        (fsrs_pow(std.f64.E, (1.0 - retrievability) * FSRS_W10) - 1.0) *
+        hard_penalty
+    )
+}
+
+priv fn next_stability(difficulty: f64, stability: f64, retrievability: f64, rating: FsrsRating) -> f64 needs { Libm } {
+    let next_s = match rating {
+        .Again => next_forget_stability(difficulty, stability, retrievability),
+        .Hard | .Good => next_recall_stability(difficulty, stability, retrievability, rating),
+    }
+    clamp_stability(next_s)
+}
+
+priv fn next_interval_days(stability: f64, retention: f64) -> i64 needs { Libm } fails { Invalid } {
+    let raw = (stability / fsrs_factor()) * (fsrs_pow(retention, 1.0 / FSRS_DECAY) - 1.0)
+    if !std.f64.is_finite(raw) {
+        fail Invalid { message: "FSRS interval calculation overflowed" }
+    }
+    if raw <= 1.0 { return 1 }
+    if raw >= FSRS_MAX_INTERVAL_DAYS.to_f64() { return FSRS_MAX_INTERVAL_DAYS }
+    std.num.clamp(std.f64.round_ties_even(raw).to_i64(), 1i64, FSRS_MAX_INTERVAL_DAYS)
+}
+
+priv fn step_interval_us(state_steps: u64, step: u64, rating: FsrsRating) -> (bool, u64, i64) {
+    // Returns (graduated_to_review, next_step, interval_us_if_not_graduated).
+    if step >= state_steps {
+        match rating {
+            .Again => (false, 0u64, US_PER_MINUTE),
+            .Hard | .Good => (true, 0u64, 0i64),
+        }
+    } else {
+        match rating {
+            .Again => (false, 0u64, US_PER_MINUTE),
+            .Hard => {
+                // Single 1-minute step * 1.5 = 90s; otherwise (60+60)/2 or step[i] = 60s.
+                let us = if step == 0 && state_steps == 1 { 90 * US_PER_SECOND } else { US_PER_MINUTE }
+                (false, step, us)
+            },
+            .Good => {
+                if step + 1 == state_steps {
+                    (true, 0u64, 0i64)
+                } else {
+                    (false, step + 1, US_PER_MINUTE)
+                }
+            },
+        }
+    }
+}
+
+priv fn schedule_card(mut card: FsrsCard, rating: FsrsRating, now: UtcInstant, settings: FsrsSettings) needs { Libm } fails { Invalid } {
+    let (learn_steps, relearn_steps, retention) = validated_settings(settings)?
+    let review_time = checked_instant(now)?
+    let same_day = match card.last_review {
+        .Some(lr) => floor_div_i64(review_time.epoch_us - lr.epoch_us, US_PER_DAY) < 1,
+        .None => false,
+    }
+    let interval_us = 0i64
+    match card.state {
+        .Learning => {
+            let step = card.step ?? 0
+            let next_s = 0.0
+            let next_d = 0.0
+            if card.stability is .Some(s) && card.difficulty is .Some(d) {
+                if same_day {
+                    next_s = short_term_stability(s, rating)
+                    next_d = next_difficulty(d, rating)
+                } else {
+                    let r = card_retrievability_value(card.stability, card.last_review, review_time)
+                    next_s = next_stability(d, s, r, rating)
+                    next_d = next_difficulty(d, rating)
+                }
+            } else {
+                next_s = initial_stability(rating)
+                next_d = initial_difficulty_code(rating_value(rating), true)
+            }
+            if !std.f64.is_finite(next_s) || !std.f64.is_finite(next_d) {
+                fail Invalid { message: "FSRS scheduling produced non-finite memory state" }
+            }
+            card.stability = .Some(next_s)
+            card.difficulty = .Some(next_d)
+            let (graduated, next_step, step_us) = step_interval_us(learn_steps, step, rating)
+            if graduated {
+                card.state = .Review
+                card.step = .None
+                interval_us = next_interval_days(next_s, retention)? * US_PER_DAY
+            } else {
+                card.step = .Some(next_step)
+                interval_us = step_us
+            }
+        },
+        .Review => {
+            let .Some(s) = card.stability else { fail Invalid { message: "Missing stability" } }
+            let .Some(d) = card.difficulty else { fail Invalid { message: "Missing difficulty" } }
+            let next_s = if same_day {
+                short_term_stability(s, rating)
+            } else {
+                let r = card_retrievability_value(card.stability, card.last_review, review_time)
+                next_stability(d, s, r, rating)
+            }
+            let next_d = next_difficulty(d, rating)
+            if !std.f64.is_finite(next_s) || !std.f64.is_finite(next_d) {
+                fail Invalid { message: "FSRS scheduling produced non-finite memory state" }
+            }
+            card.stability = .Some(next_s)
+            card.difficulty = .Some(next_d)
+            match rating {
+                .Again => {
+                    card.state = .Relearning
+                    card.step = .Some(0)
+                    interval_us = US_PER_MINUTE
+                },
+                .Hard | .Good => {
+                    card.step = .None
+                    interval_us = next_interval_days(next_s, retention)? * US_PER_DAY
+                },
+            }
+        },
+        .Relearning => {
+            let step = card.step ?? 0
+            let .Some(s) = card.stability else { fail Invalid { message: "Missing stability" } }
+            let .Some(d) = card.difficulty else { fail Invalid { message: "Missing difficulty" } }
+            let next_s = if same_day {
+                short_term_stability(s, rating)
+            } else {
+                let r = card_retrievability_value(card.stability, card.last_review, review_time)
+                next_stability(d, s, r, rating)
+            }
+            let next_d = next_difficulty(d, rating)
+            if !std.f64.is_finite(next_s) || !std.f64.is_finite(next_d) {
+                fail Invalid { message: "FSRS scheduling produced non-finite memory state" }
+            }
+            card.stability = .Some(next_s)
+            card.difficulty = .Some(next_d)
+            let (graduated, next_step, step_us) = step_interval_us(relearn_steps, step, rating)
+            if graduated {
+                card.state = .Review
+                card.step = .None
+                interval_us = next_interval_days(next_s, retention)? * US_PER_DAY
+            } else {
+                card.step = .Some(next_step)
+                interval_us = step_us
+            }
+        },
+    }
+    let next_due = checked_instant(UtcInstant { epoch_us: review_time.epoch_us + interval_us })?
+    card.due = next_due
+    card.last_review = .Some(review_time)
+}
+
+priv fn fsrs_review(
+    card: Option<std.json.Value>,
+    rating: FsrsRating,
+    now: UtcInstant,
+    settings: FsrsSettings
+) -> std.json.Value needs { Libm } fails { Invalid } {
+    let _ = validated_settings(settings)?
+    let review_time = checked_instant(now)?
+    let parsed = match card {
+        .None => new_fsrs_card(review_time),
+        .Some(raw) => fsrs_parse_card(raw)?,
+    }
+    schedule_card(mut parsed, rating, review_time, settings)?
+    parsed.to_json_value()?
+}
+
+priv fn fsrs_retrievability(card: Option<std.json.Value>, now: UtcInstant) -> f64 needs { Libm } fails { Invalid } {
+    let at = checked_instant(now)?
+    match card {
+        .None => 0.0,
+        .Some(raw) => {
+            let parsed = fsrs_parse_card(raw)?
+            card_retrievability_value(parsed.stability, parsed.last_review, at)
+        },
+    }
+}
+
+priv fn fsrs_review_json(
+    card_json: Option<str>,
+    rating: FsrsRating,
+    now_iso: str,
+    settings: FsrsSettings
+) -> str needs { Libm } fails { Invalid } {
+    let now = parse_utc_instant(now_iso)?
+    let card_val: Option<std.json.Value> = match card_json {
+        .None => .None,
+        .Some(text) => {
+            let parsed = try {
+                std.json.Value.parse(text)?
+            } catch {
+                std.json.Bad { .. } => { fail Invalid { message: "Invalid JSON card input" } },
+            }
+            .Some(parsed)
+        },
+    }
+    fsrs_review(card_val, rating, now, settings)?.encode()
+}
+
+priv fn fsrs_retrievability_json(card_json: Option<str>, now_iso: str) -> f64 needs { Libm } fails { Invalid } {
+    let now = parse_utc_instant(now_iso)?
+    let card_val: Option<std.json.Value> = match card_json {
+        .None => .None,
+        .Some(text) => {
+            let parsed = try {
+                std.json.Value.parse(text)?
+            } catch {
+                std.json.Bad { .. } => { fail Invalid { message: "Invalid JSON card input" } },
+            }
+            .Some(parsed)
+        },
+    }
+    fsrs_retrievability(card_val, now)?
+}
+
+priv fn approx_eq(actual: f64, expected: f64) -> bool {
+    let diff = std.f64.abs(actual - expected)
+    diff <= 1e-9 || diff <= 1e-9 * std.f64.abs(expected)
+}
+
+test "FSRS design example graduation, retrievability and lapse" {
+    provide { Libm } {
+        let settings = FsrsSettings {}
+        let card: Option<std.json.Value> = .None
+        let times = [
+            "2026-01-01T12:00:00Z",
+            "2026-01-01T12:00:10Z",
+            "2026-01-01T12:00:20Z",
+            "2026-01-01T12:00:30Z",
+            "2026-01-01T12:00:40Z",
+        ]
+        let expected_due = [
+            "2026-01-01T12:01:00+00:00",
+            "2026-01-01T12:01:10+00:00",
+            "2026-01-01T12:01:20+00:00",
+            "2026-01-01T12:01:30+00:00",
+            "2026-01-03T12:00:40+00:00",
+        ]
+        assert fsrs_retrievability(.None, parse_utc_instant(times[0])?)? == 0.0
+        for i in 0..5 {
+            let now = parse_utc_instant(times[i])?
+            let next = fsrs_review(card, .Good, now, settings)?
+            assert field(next, "card_id").as_i64() == .Some(1767268800000)
+            assert field(next, "due").as_str() == .Some(expected_due[i].clone())
+            if i < 4 {
+                assert field(next, "state").as_u64() == .Some(1)
+                assert field(next, "step").as_u64() == .Some(i + 1)
+            } else {
+                assert field(next, "state").as_u64() == .Some(2)
+                assert field(next, "step").is_null()
+                assert approx_eq(field(next, "stability").as_f64() ?? 0.0, 2.3065)
+                assert approx_eq(field(next, "difficulty").as_f64() ?? 0.0, 2.0905863426205262)
+            }
+            assert approx_eq(fsrs_retrievability(.Some(next.clone()), now)?, 1.0)
+            card = .Some(next)
+        }
+        let due_time = parse_utc_instant("2026-01-03T12:00:40Z")?
+        assert approx_eq(fsrs_retrievability(card, due_time)?, 0.9094932559773545)
+        let lapsed = fsrs_review(card, .Again, due_time, settings)?
+        assert field(lapsed, "card_id").as_i64() == .Some(1767268800000)
+        assert field(lapsed, "state").as_u64() == .Some(3)
+        assert field(lapsed, "step").as_u64() == .Some(0)
+        assert field(lapsed, "due").as_str() == .Some("2026-01-03T12:01:40+00:00")
+        assert approx_eq(field(lapsed, "stability").as_f64() ?? 0.0, 0.608068136213535)
+        assert approx_eq(field(lapsed, "difficulty").as_f64() ?? 0.0, 7.385457884129076)
+    }
+}
+
+test "FSRS minimum step clamp, single-step Hard 90s and reduced step counts" {
+    provide { Libm } {
+        let t0 = parse_utc_instant("2026-01-01T12:00:00Z")?
+        for steps in [1i64, 0i64, -3i64] {
+            let cfg = FsrsSettings { learning_steps: steps, relearn_steps: steps, target_retention: 0.9 }
+            let hard = fsrs_review(.None, .Hard, t0, cfg)?
+            assert field(hard, "state").as_u64() == .Some(1)
+            assert field(hard, "step").as_u64() == .Some(0)
+            assert field(hard, "due").as_str() == .Some("2026-01-01T12:01:30+00:00")
+            assert approx_eq(field(hard, "stability").as_f64() ?? 0.0, 1.2931)
+            assert approx_eq(field(hard, "difficulty").as_f64() ?? 0.0, 5.112170705601056)
+            let grad = fsrs_review(.None, .Good, t0, cfg)?
+            assert field(grad, "state").as_u64() == .Some(2)
+            assert field(grad, "step").is_null()
+            assert field(grad, "due").as_str() == .Some("2026-01-03T12:00:00+00:00")
+        }
+        let multi = FsrsSettings { learning_steps: 5, relearn_steps: 2, target_retention: 0.9 }
+        let h0 = fsrs_review(.None, .Hard, t0, multi)?
+        assert field(h0, "due").as_str() == .Some("2026-01-01T12:01:00+00:00")
+        let g1 = fsrs_review(.Some(h0), .Good, parse_utc_instant("2026-01-01T12:01:00Z")?, multi)?
+        assert field(g1, "step").as_u64() == .Some(1)
+        let h1 = fsrs_review(.Some(g1), .Hard, parse_utc_instant("2026-01-01T12:02:00Z")?, multi)?
+        assert field(h1, "step").as_u64() == .Some(1)
+        assert field(h1, "due").as_str() == .Some("2026-01-01T12:03:00+00:00")
+        assert approx_eq(field(h1, "stability").as_f64() ?? 0.0, 0.8005350455839325)
+        assert approx_eq(field(h1, "difficulty").as_f64() ?? 0.0, 6.733898182869418)
+
+        // Reduced learning steps: card at step 3 with learning_steps=2.
+        let step3 = std.json.Value.parse(r#"{"card_id":1001,"state":1,"step":3,"stability":2.3065,"difficulty":2.1043313908464483,"due":"2026-01-01T12:01:20+00:00","last_review":"2026-01-01T12:00:20+00:00"}"#)?
+        let reduced = FsrsSettings { learning_steps: 2, relearn_steps: 1, target_retention: 0.9 }
+        let t30 = parse_utc_instant("2026-01-01T12:00:30Z")?
+        let rg = fsrs_review(.Some(step3.clone()), .Good, t30, reduced)?
+        assert field(rg, "state").as_u64() == .Some(2) && field(rg, "step").is_null()
+        assert field(rg, "due").as_str() == .Some("2026-01-03T12:00:30+00:00")
+        let rh = fsrs_review(.Some(step3.clone()), .Hard, t30, reduced)?
+        assert field(rh, "state").as_u64() == .Some(2) && field(rh, "step").is_null()
+        assert field(rh, "due").as_str() == .Some("2026-01-02T12:00:30+00:00")
+        let ra = fsrs_review(.Some(step3), .Again, t30, reduced)?
+        assert field(ra, "state").as_u64() == .Some(1) && field(ra, "step").as_u64() == .Some(0)
+        assert field(ra, "due").as_str() == .Some("2026-01-01T12:01:30+00:00")
+
+        // Lapse and Relearning: single-step Hard 90s, reduced relearn steps, full re-graduation.
+        let lapsed = std.json.Value.parse(r#"{"card_id":1767268800000,"state":3,"step":0,"stability":0.608068136213535,"difficulty":7.385457884129076,"due":"2026-01-03T12:01:40+00:00","last_review":"2026-01-03T12:00:40+00:00"}"#)?
+        let t_rel = parse_utc_instant("2026-01-03T12:01:40Z")?
+        let rel_h = fsrs_review(.Some(lapsed.clone()), .Hard, t_rel, reduced)?
+        assert field(rel_h, "state").as_u64() == .Some(3) && field(rel_h, "step").as_u64() == .Some(0)
+        assert field(rel_h, "due").as_str() == .Some("2026-01-03T12:03:10+00:00")
+        let rel_s1 = fsrs_review(.Some(lapsed), .Good, t_rel, multi)?
+        assert field(rel_s1, "state").as_u64() == .Some(3) && field(rel_s1, "step").as_u64() == .Some(1)
+        let t_rel2 = parse_utc_instant("2026-01-03T12:02:40Z")?
+        let regrad = fsrs_review(.Some(rel_s1.clone()), .Good, t_rel2, multi)?
+        assert field(regrad, "state").as_u64() == .Some(2) && field(regrad, "step").is_null()
+        assert field(regrad, "due").as_str() == .Some("2026-01-04T12:02:40+00:00")
+        let rel_red_h = fsrs_review(.Some(rel_s1.clone()), .Hard, t_rel2, reduced)?
+        assert field(rel_red_h, "state").as_u64() == .Some(2) && field(rel_red_h, "step").is_null()
+        let rel_red_a = fsrs_review(.Some(rel_s1), .Again, t_rel2, reduced)?
+        assert field(rel_red_a, "state").as_u64() == .Some(3) && field(rel_red_a, "step").as_u64() == .Some(0)
+        assert field(rel_red_a, "due").as_str() == .Some("2026-01-03T12:03:40+00:00")
+    }
+}
+
+test "FSRS microsecond 24-hour boundaries, null last_review, overdue, retention, ties-to-even and bounds" {
+    provide { Libm } {
+        let settings = FsrsSettings {}
+        let base_rev = std.json.Value.parse(r#"{"card_id":2002,"state":2,"step":null,"stability":5.0,"difficulty":4.0,"due":"2026-01-06T12:00:00.500000+00:00","last_review":"2026-01-01T12:00:00.500000+00:00"}"#)?
+        let t_neg = parse_utc_instant("2026-01-01T12:00:00.499999Z")?
+        assert approx_eq(fsrs_retrievability(.Some(base_rev.clone()), t_neg)?, 1.0)
+        let neg_out = fsrs_review(.Some(base_rev.clone()), .Good, t_neg, settings)?
+        assert approx_eq(field(neg_out, "stability").as_f64() ?? 0.0, 5.0)
+        assert field(neg_out, "due").as_str() == .Some("2026-01-06T12:00:00.499999+00:00")
+
+        let t_24m1 = parse_utc_instant("2026-01-02T12:00:00.499999Z")?
+        assert approx_eq(fsrs_retrievability(.Some(base_rev.clone()), t_24m1)?, 1.0)
+        let out_24m1 = fsrs_review(.Some(base_rev.clone()), .Good, t_24m1, settings)?
+        assert approx_eq(field(out_24m1, "stability").as_f64() ?? 0.0, 5.0)
+        assert field(out_24m1, "due").as_str() == .Some("2026-01-07T12:00:00.499999+00:00")
+
+        let t_24 = parse_utc_instant("2026-01-02T12:00:00.500000Z")?
+        assert approx_eq(fsrs_retrievability(.Some(base_rev.clone()), t_24)?, 0.9727695594804078)
+        let out_24 = fsrs_review(.Some(base_rev), .Good, t_24, settings)?
+        assert approx_eq(field(out_24, "stability").as_f64() ?? 0.0, 8.814070946884396)
+        assert field(out_24, "due").as_str() == .Some("2026-01-11T12:00:00.500000+00:00")
+
+        // Null last_review in Review triggers long-term stability with retrievability 0.
+        let null_lr = std.json.Value.parse(r#"{"card_id":3003,"state":2,"step":null,"stability":5.0,"difficulty":4.0,"due":"2026-01-10T00:00:00+00:00","last_review":null}"#)?
+        let t10 = parse_utc_instant("2026-01-10T00:00:00Z")?
+        assert fsrs_retrievability(.Some(null_lr.clone()), t10)? == 0.0
+        let nl_good = fsrs_review(.Some(null_lr.clone()), .Good, t10, settings)?
+        assert approx_eq(field(nl_good, "stability").as_f64() ?? 0.0, 216.77454997751846)
+        assert field(nl_good, "due").as_str() == .Some("2026-08-15T00:00:00+00:00")
+        let nl_again = fsrs_review(.Some(null_lr), .Again, t10, settings)?
+        assert field(nl_again, "state").as_u64() == .Some(3)
+        assert approx_eq(field(nl_again, "stability").as_f64() ?? 0.0, 4.261228267635476)
+
+        // Overdue and custom target retention.
+        let rev = std.json.Value.parse(r#"{"card_id":1767268800000,"state":2,"step":null,"stability":2.3065,"difficulty":2.0905863426205262,"due":"2026-01-03T12:00:40+00:00","last_review":"2026-01-01T12:00:40+00:00"}"#)?
+        let over = fsrs_review(.Some(rev.clone()), .Good, parse_utc_instant("2027-01-01T12:00:40Z")?, settings)?
+        assert approx_eq(field(over, "stability").as_f64() ?? 0.0, 64.88817055431527)
+        assert field(over, "due").as_str() == .Some("2027-03-07T12:00:40+00:00")
+        let r80 = fsrs_review(.Some(rev.clone()), .Good, parse_utc_instant("2026-01-03T12:00:40Z")?, FsrsSettings { target_retention: 0.80 })?
+        assert field(r80, "due").as_str() == .Some("2026-02-08T12:00:40+00:00")
+        let r95 = fsrs_review(.Some(rev), .Good, parse_utc_instant("2026-01-03T12:00:40Z")?, FsrsSettings { target_retention: 0.95 })?
+        assert field(r95, "due").as_str() == .Some("2026-01-07T12:00:40+00:00")
+
+        // Ties-to-even rounding: 2.5 -> 2, 3.5 -> 4, 4.5 -> 4.
+        let tie_t = parse_utc_instant("2026-01-01T12:00:00Z")?
+        let tie25 = std.json.Value.parse(r#"{"card_id":4000,"state":2,"step":null,"stability":2.5,"difficulty":5.0,"due":"2026-01-02T00:00:00+00:00","last_review":"2026-01-01T00:00:00+00:00"}"#)?
+        let tie35 = std.json.Value.parse(r#"{"card_id":4000,"state":2,"step":null,"stability":3.5,"difficulty":5.0,"due":"2026-01-02T00:00:00+00:00","last_review":"2026-01-01T00:00:00+00:00"}"#)?
+        let tie45 = std.json.Value.parse(r#"{"card_id":4000,"state":2,"step":null,"stability":4.5,"difficulty":5.0,"due":"2026-01-02T00:00:00+00:00","last_review":"2026-01-01T00:00:00+00:00"}"#)?
+        assert field(fsrs_review(.Some(tie25), .Good, tie_t, settings)?, "due").as_str() == .Some("2026-01-03T12:00:00+00:00")
+        assert field(fsrs_review(.Some(tie35), .Good, tie_t, settings)?, "due").as_str() == .Some("2026-01-05T12:00:00+00:00")
+        assert field(fsrs_review(.Some(tie45), .Good, tie_t, settings)?, "due").as_str() == .Some("2026-01-05T12:00:00+00:00")
+
+        // 1..36500 day interval clamps.
+        let low = std.json.Value.parse(r#"{"card_id":5001,"state":2,"step":null,"stability":0.2,"difficulty":9.5,"due":"2026-01-02T00:00:00+00:00","last_review":"2026-01-01T00:00:00+00:00"}"#)?
+        let low_out = fsrs_review(.Some(low), .Hard, parse_utc_instant("2026-01-01T01:00:00Z")?, FsrsSettings { target_retention: 0.95 })?
+        assert field(low_out, "due").as_str() == .Some("2026-01-02T01:00:00+00:00")
+        let high = std.json.Value.parse(r#"{"card_id":5002,"state":2,"step":null,"stability":40000.0,"difficulty":1.5,"due":"2026-01-02T00:00:00+00:00","last_review":"2026-01-01T00:00:00+00:00"}"#)?
+        let high_out = fsrs_review(.Some(high), .Good, parse_utc_instant("2026-01-02T00:00:00Z")?, FsrsSettings { target_retention: 0.80 })?
+        assert field(high_out, "due").as_str() == .Some("2125-12-09T00:00:00+00:00")
+    }
+}
+
+test "FSRS preserves large IDs, unknown fields, equal-ms ID semantics and offset card timestamps" {
+    provide { Libm } {
+        let settings = FsrsSettings {}
+        // Equal UTC epoch milliseconds produce identical new card IDs.
+        let a = fsrs_review(.None, .Good, parse_utc_instant("2026-01-01T12:00:00.123000Z")?, settings)?
+        let b = fsrs_review(.None, .Good, parse_utc_instant("2026-01-01T12:00:00.123999Z")?, settings)?
+        assert field(a, "card_id").as_i64() == .Some(1767268800123)
+        assert field(b, "card_id").as_i64() == .Some(1767268800123)
+
+        // Large integer card_id (within 4300-digit limit), unknown fields, and +02:00 card timestamps.
+        let raw = r#"{"card_id":999999999999999999999999999999,"state":2,"step":null,"stability":2.3065,"difficulty":2.0905863426205262,"due":"2026-01-03T14:00:40+02:00","last_review":"2026-01-01T14:00:40+02:00","custom_tag":"keep","nested":{"n":[1,true,null]}}"#
+        let out_str = fsrs_review_json(.Some(raw.clone()), .Good, "2026-01-03T12:00:40Z", settings)?
+        let out = std.json.Value.parse(out_str)?
+        assert field(out, "card_id").encode() == "999999999999999999999999999999"
+        assert field(out, "custom_tag").as_str() == .Some("keep")
+        assert field(out, "nested").encode() == r#"{"n":[1,true,null]}"#
+        assert field(out, "due").as_str() == .Some("2026-01-14T12:00:40+00:00")
+        assert field(out, "last_review").as_str() == .Some("2026-01-03T12:00:40+00:00")
+        assert approx_eq(field(out, "stability").as_f64() ?? 0.0, 10.991155776143888)
+        assert approx_eq(fsrs_retrievability_json(.Some(raw), "2026-01-03T12:00:40Z")?, 0.9094932559773545)
+    }
+}
+
+test "FSRS rejects malformed cards, lenient-history inputs, bad settings, ratings, times and overflow without changing inputs" {
+    provide { Libm } {
+        let settings = FsrsSettings {}
+        let now = parse_utc_instant("2026-01-01T12:00:00Z")?
+        // Distinct absent (.None) vs malformed (.Some(.Null), non-object, missing keys, lenient-history cards).
+        let bad_cards = [
+            "null",
+            "[]",
+            "123",
+            "true",
+            "{}",
+            r#"{"card_id":true,"state":2,"step":null,"stability":2.0,"difficulty":5.0,"due":"2026-01-02T00:00:00Z","last_review":"2026-01-01T00:00:00Z"}"#,
+            r#"{"card_id":"123","state":2,"step":null,"stability":2.0,"difficulty":5.0,"due":"2026-01-02T00:00:00Z","last_review":"2026-01-01T00:00:00Z"}"#,
+            r#"{"card_id":1.5,"state":2,"step":null,"stability":2.0,"difficulty":5.0,"due":"2026-01-02T00:00:00Z","last_review":"2026-01-01T00:00:00Z"}"#,
+            r#"{"card_id":1,"state":true,"step":0,"stability":null,"difficulty":null,"due":"2026-01-02T00:00:00Z","last_review":null}"#,
+            r#"{"card_id":1,"state":"2","step":null,"stability":2.0,"difficulty":5.0,"due":"2026-01-02T00:00:00Z","last_review":null}"#,
+            r#"{"card_id":1,"state":4,"step":null,"stability":2.0,"difficulty":5.0,"due":"2026-01-02T00:00:00Z","last_review":null}"#,
+            r#"{"card_id":1,"state":1,"step":null,"stability":null,"difficulty":null,"due":"2026-01-02T00:00:00Z","last_review":null}"#,
+            r#"{"card_id":1,"state":1,"step":-1,"stability":null,"difficulty":null,"due":"2026-01-02T00:00:00Z","last_review":null}"#,
+            r#"{"card_id":1,"state":1,"step":"0","stability":null,"difficulty":null,"due":"2026-01-02T00:00:00Z","last_review":null}"#,
+            r#"{"card_id":1,"state":2,"step":0,"stability":2.0,"difficulty":5.0,"due":"2026-01-02T00:00:00Z","last_review":null}"#,
+            r#"{"card_id":1,"state":3,"step":null,"stability":2.0,"difficulty":5.0,"due":"2026-01-02T00:00:00Z","last_review":null}"#,
+            r#"{"card_id":1,"state":2,"step":null,"stability":null,"difficulty":5.0,"due":"2026-01-02T00:00:00Z","last_review":null}"#,
+            r#"{"card_id":1,"state":2,"step":null,"stability":0,"difficulty":5.0,"due":"2026-01-02T00:00:00Z","last_review":null}"#,
+            r#"{"card_id":1,"state":2,"step":null,"stability":2.0,"difficulty":10.5,"due":"2026-01-02T00:00:00Z","last_review":null}"#,
+            r#"{"card_id":1,"state":1,"step":0,"stability":2.0,"difficulty":null,"due":"2026-01-02T00:00:00Z","last_review":null}"#,
+            r#"{"card_id":1,"state":2,"step":null,"stability":2.0,"difficulty":5.0,"due":"2026-01-02T00:00:00","last_review":null}"#,
+            r#"{"card_id":1,"state":2,"step":null,"stability":2.0,"difficulty":5.0,"due":"2026-01-02T00:00:00Z","last_review":""}"#,
+            r#"{"card_id":1,"state":2,"step":null,"stability":2.0,"difficulty":5.0,"due":"2026-01-02T00:00:00Z","last_review":"2026-01-01T00:00:00"}"#,
+            r#"{"card_id":1,"state":2,"step":null,"stability":2.0,"difficulty":5.0,"due":"0001-01-01T00:00:00+02:00","last_review":null}"#,
+        ]
+        for raw in bad_cards {
+            let val = std.json.Value.parse(raw)?
+            let before = val.encode()
+            let rev_rejected = try {
+                let _ = fsrs_review(.Some(val.clone()), .Good, now, settings)?
+                false
+            } catch { Invalid { .. } => true }
+            assert rev_rejected
+            assert val.encode() == before
+            let ret_rejected = try {
+                let _ = fsrs_retrievability(.Some(val.clone()), now)?
+                false
+            } catch { Invalid { .. } => true }
+            assert ret_rejected
+            assert val.encode() == before
+        }
+
+        // Non-finite and out-of-range settings.
+        for retention in [std.f64.NAN, std.f64.INFINITY, std.f64.NEG_INFINITY, 0.0, -0.1, 1.0, 1.1] {
+            let rejected = try {
+                let _ = fsrs_review(.None, .Good, now, FsrsSettings { target_retention: retention })?
+                false
+            } catch { Invalid { .. } => true }
+            assert rejected
+        }
+        let cfg = config_view("learn: {learning_steps: 3, relearn_steps: 1, target_retention: 0.85}")?.consume("learn", false)?
+        let parsed_cfg = fsrs_settings_from_config(cfg)?
+        assert parsed_cfg.learning_steps == 3 && parsed_cfg.relearn_steps == 1 && parsed_cfg.target_retention == 0.85
+
+        // Unsupported ratings (including Easy = 4).
+        for code in [0i64, -1i64, 4i64, 99i64] {
+            let rejected = try {
+                let _ = fsrs_rating(code)?
+                false
+            } catch { Invalid { .. } => true }
+            assert rejected
+        }
+        assert fsrs_rating(1)? == .Again && fsrs_rating(2)? == .Hard && fsrs_rating(3)? == .Good
+        assert fsrs_rating_name("Again")? == .Again && fsrs_rating_name("hard")? == .Hard && fsrs_rating_name("GOOD")? == .Good
+        let easy_rejected = try {
+            let _ = fsrs_rating_name("easy")?
+            false
+        } catch { Invalid { .. } => true }
+        assert easy_rejected
+
+        // Naive and non-UTC review instants, invalid calendar dates.
+        for bad_time in ["2026-01-01T12:00:00", "2026-01-01", "2026-01-01T12:00:00+02:00", "2025-02-29T00:00:00Z", "0000-01-01T00:00:00Z", "2026-01-01T24:00:00Z", "2026-01-01T12:00:00.Z"] {
+            let rejected = try {
+                let _ = parse_utc_instant(bad_time)?
+                false
+            } catch { Invalid { .. } => true }
+            assert rejected
+        }
+
+        // Date overflow on due computation, plus valid min/max bounds.
+        let overflow_step = try {
+            let _ = fsrs_review(.None, .Good, parse_utc_instant("9999-12-31T23:59:30Z")?, settings)?
+            false
+        } catch { Invalid { .. } => true }
+        assert overflow_step
+        let overflow_days = try {
+            let _ = fsrs_review(.None, .Good, parse_utc_instant("9999-12-30T12:00:00Z")?, FsrsSettings { learning_steps: 1 })?
+            false
+        } catch { Invalid { .. } => true }
+        assert overflow_days
+        let min_ok = fsrs_review(.None, .Good, parse_utc_instant("0001-01-01T00:00:00Z")?, settings)?
+        assert field(min_ok, "due").as_str() == .Some("0001-01-01T00:01:00+00:00")
+        assert field(min_ok, "card_id").as_i64() == .Some(-62135596800000)
+
+        // Non-finite JSON float number (1e999) rejects cleanly without modifying input.
+        let huge_s = std.json.Value.parse(r#"{"card_id":7,"state":2,"step":null,"stability":1e999,"difficulty":1.0,"due":"2026-01-02T00:00:00Z","last_review":"2026-01-01T00:00:00Z"}"#)?
+        let huge_before = huge_s.encode()
+        let huge_rejected = try {
+            let _ = fsrs_review(.Some(huge_s.clone()), .Good, parse_utc_instant("2026-01-10T00:00:00Z")?, settings)?
+            false
+        } catch { Invalid { .. } => true }
+        assert huge_rejected
+        assert huge_s.encode() == huge_before
+
+        // Confirm lenient history.blood accepts cards that strict scheduling rejects.
+        let lenient_entry = std.json.Value.parse(r#"{"card":{"card_id":true,"state":"1","step":null,"stability":null,"difficulty":null,"due":"2024-02-29","last_review":""}}"#)?
+        assert card_error(lenient_entry, false).is_empty()
+        let lenient_card = field(lenient_entry, "card")
+        let strict_rejected = try {
+            let _ = fsrs_review(.Some(lenient_card), .Good, now, settings)?
+            false
+        } catch { Invalid { .. } => true }
+        assert strict_rejected
+    }
+}
+
+test "FSRS host libm pow matches CPython at half-integer interval boundaries" {
+    provide { Libm } {
+        let t0 = parse_utc_instant("2026-01-01T00:00:00Z")?
+        let t1 = parse_utc_instant("2026-01-02T00:00:00Z")?
+        let cfg731 = FsrsSettings { learning_steps: 5, relearn_steps: 2, target_retention: 0.731 }
+        let below = std.json.Value.parse(r#"{"card_id":1,"state":2,"step":null,"stability":2.735631889767984,"difficulty":5.0,"due":"2026-01-01T00:00:00Z","last_review":"2026-01-01T00:00:00Z"}"#)?
+        let exact = std.json.Value.parse(r#"{"card_id":1,"state":2,"step":null,"stability":2.7356318897679843,"difficulty":5.0,"due":"2026-01-01T00:00:00Z","last_review":"2026-01-01T00:00:00Z"}"#)?
+        let above = std.json.Value.parse(r#"{"card_id":1,"state":2,"step":null,"stability":2.7356318897679848,"difficulty":5.0,"due":"2026-01-01T00:00:00Z","last_review":"2026-01-01T00:00:00Z"}"#)?
+        assert field(fsrs_review(.Some(below), .Good, t0, cfg731)?, "due").as_str() == .Some("2026-01-19T00:00:00+00:00")
+        assert field(fsrs_review(.Some(exact), .Good, t0, cfg731)?, "due").as_str() == .Some("2026-01-19T00:00:00+00:00")
+        assert field(fsrs_review(.Some(above), .Good, t0, cfg731)?, "due").as_str() == .Some("2026-01-20T00:00:00+00:00")
+
+        // Review2 default-retention libm boundary: Jan 1 -> Jan 2 -> Jan 26.
+        let def_card = std.json.Value.parse(r#"{"card_id":1,"state":2,"step":null,"stability":21.44,"difficulty":6.510074397818479,"due":"2026-01-01T00:00:00Z","last_review":"2026-01-01T00:00:00Z"}"#)?
+        assert field(fsrs_review(.Some(def_card), .Good, t1, FsrsSettings {})?, "due").as_str() == .Some("2026-01-26T00:00:00+00:00")
+
+        // Review2 and QA retention 0.70142 libm boundaries: 24 days (Jan 25) and 30 days (Jan 31).
+        let cfg701 = FsrsSettings { learning_steps: 5, relearn_steps: 2, target_retention: 0.70142 }
+        let c24 = std.json.Value.parse(r#"{"card_id":1,"state":2,"step":null,"stability":2.6766218291834756,"difficulty":5.0,"due":"2026-01-01T00:00:00Z","last_review":"2026-01-01T00:00:00Z"}"#)?
+        let c30 = std.json.Value.parse(r#"{"card_id":1,"state":2,"step":null,"stability":3.3321210526569796,"difficulty":5.0,"due":"2026-01-01T00:00:00Z","last_review":"2026-01-01T00:00:00Z"}"#)?
+        assert field(fsrs_review(.Some(c24), .Good, t0, cfg701)?, "due").as_str() == .Some("2026-01-25T00:00:00+00:00")
+        assert field(fsrs_review(.Some(c30), .Good, t0, cfg701)?, "due").as_str() == .Some("2026-01-31T00:00:00+00:00")
+    }
+}
+
+test "FSRS supports Python isoformat fractional-second offsets in cards and enforces strict UTC review instants" {
+    provide { Libm } {
+        let settings = FsrsSettings {}
+        // 2026-01-01T12:00:00+00:00:30.000001 == 2026-01-01T11:59:29.999999Z
+        let card_pos = std.json.Value.parse(r#"{"card_id":1,"state":2,"step":null,"stability":5.0,"difficulty":4.0,"due":"2026-01-06T12:00:00+00:00:30.000001","last_review":"2026-01-01T12:00:00+00:00:30.000001"}"#)?
+        let before_24h = parse_utc_instant("2026-01-02T11:59:29.999998Z")?
+        let exact_24h = parse_utc_instant("2026-01-02T11:59:29.999999Z")?
+        assert approx_eq(fsrs_retrievability(.Some(card_pos.clone()), before_24h)?, 1.0)
+        assert approx_eq(fsrs_retrievability(.Some(card_pos.clone()), exact_24h)?, 0.9727695594804078)
+        let out_before = fsrs_review(.Some(card_pos.clone()), .Good, before_24h, settings)?
+        assert approx_eq(field(out_before, "stability").as_f64() ?? 0.0, 5.0)
+        let out_exact = fsrs_review(.Some(card_pos), .Good, exact_24h, settings)?
+        assert approx_eq(field(out_exact, "stability").as_f64() ?? 0.0, 8.814070946884396)
+
+        // Negative fractional-second offset and comma / basic / hour-only forms.
+        let card_neg = std.json.Value.parse(r#"{"card_id":2,"state":2,"step":null,"stability":5.0,"difficulty":4.0,"due":"2026-01-06T12:00:00-00:00:30.000001","last_review":"2026-01-01T12:00:00-000030,000001"}"#)?
+        let neg_24h = parse_utc_instant("2026-01-02T12:00:30.000001Z")?
+        assert approx_eq(fsrs_retrievability(.Some(card_neg.clone()), neg_24h)?, 0.9727695594804078)
+        let neg_out = fsrs_review(.Some(card_neg), .Good, neg_24h, settings)?
+        assert field(neg_out, "due").as_str() == .Some("2026-01-11T12:00:30.000001+00:00")
+
+        // Mirror Python 3.11 Card.from_dict: signed subsecond-only offsets (+/-00:00:00.000001) treat as UTC.
+        let t_before = parse_utc_instant("2026-01-01T23:59:59.999999Z")?
+        let t_at = parse_utc_instant("2026-01-02T00:00:00Z")?
+        for sub_off in ["+00:00:00.000001", "-00:00:00.000001"] {
+            let sub_card = std.json.Value.parse("{\"card_id\":3,\"state\":2,\"step\":null,\"stability\":5.0,\"difficulty\":5.0,\"due\":\"2026-01-01T00:00:00$sub_off\",\"last_review\":\"2026-01-01T00:00:00$sub_off\"}")?
+            assert approx_eq(fsrs_retrievability(.Some(sub_card.clone()), t_before)?, 1.0)
+            let same_day = fsrs_review(.Some(sub_card.clone()), .Good, t_before, settings)?
+            assert field(same_day, "due").as_str() == .Some("2026-01-06T23:59:59.999999+00:00")
+            assert approx_eq(fsrs_retrievability(.Some(sub_card.clone()), t_at)?, 0.9727695594804078)
+            let next_day = fsrs_review(.Some(sub_card), .Good, t_at, settings)?
+            assert field(next_day, "due").as_str() == .Some("2026-01-10T00:00:00+00:00")
+        }
+
+        // Zero fractional offsets (6 or 7 zeros) and +00 are valid UTC review instants.
+        assert parse_utc_instant("2026-01-01T12:00:00+00:00:00.000000")? == parse_utc_instant("2026-01-01T12:00:00Z")?
+        assert parse_utc_instant("2026-01-01T12:00:00+00:00:00.0000000")? == parse_utc_instant("2026-01-01T12:00:00Z")?
+        assert parse_utc_instant("2026-01-01T12:00:00+00")? == parse_utc_instant("2026-01-01T12:00:00Z")?
+
+        // Any nonzero fractional offset digit (even beyond 6 digits) is rejected as a UTC review instant.
+        for bad_utc in [
+            "2026-01-01T12:00:00+00:00:30.000001",
+            "2026-01-01T12:00:00+00:00:00.000001",
+            "2026-01-01T12:00:00-00:00:00.000001",
+            "2026-01-01T12:00:00+00:00:00.0000001",
+            "2026-01-01T12:00:00-00:00:00.0000001",
+        ] {
+            let rejected = try {
+                let _ = parse_utc_instant(bad_utc)?
+                false
+            } catch { Invalid { .. } => true }
+            assert rejected
+        }
+        for bad_due in [
+            "2026-01-01T12:00:00+00:00:30.",
+            "2026-01-01T12:00:00+00:00.5",
+            "2026-01-01T12:00:00+24:00:00.000000",
+            "0001-01-01T00:00:30+00:00:30.000001",
+            "9999-12-31T23:59:29.999999-00:00:30.000001",
+        ] {
+            let raw = "{\"card_id\":1,\"state\":2,\"step\":null,\"stability\":2.0,\"difficulty\":5.0,\"due\":\"$bad_due\",\"last_review\":null}"
+            let val = std.json.Value.parse(raw)?
+            let rejected = try {
+                let _ = fsrs_review(.Some(val), .Good, exact_24h, settings)?
+                false
+            } catch { Invalid { .. } => true }
+            assert rejected
+        }
+    }
+}

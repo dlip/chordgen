@@ -65,6 +65,11 @@ uv sync --extra dev
 uv run pytest
 ```
 
+Fixed-time parity between the native Blood FSRS scheduler
+(`blood/src/fsrs.blood`) and pinned Python `fsrs` 6.3.1 is verified by
+`tests/test_blood_fsrs.py` against `tests/fixtures/fsrs_parity.json`
+(including bidirectional `Card.from_dict` continuation).
+
 ## Docs
 
 The site is built with

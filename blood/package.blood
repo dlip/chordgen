@@ -1,6 +1,10 @@
 Package {
     name: "chordgen-blood"
     entry: "chordgen.main"
+    ffi: Ffi {
+        symbols: ["pow"]
+        linux: Link { libs: ["m"] }
+    }
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }
         Grant { via: ["http", "tls"], caps: [.Fs] }
