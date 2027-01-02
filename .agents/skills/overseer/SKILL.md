@@ -48,7 +48,8 @@ make product decisions for a team. Status requests have no side effects.
    repository and design commit in the task brief. Keep the run, task,
    dispatch, host and actual worktree identity from the receipt.
 4. Use `orca orchestration worker-start --environment local` with the
-   task, verified local agent, the team's setup policy,
+   task, the team's verified [development model flags](../team/SKILL.md#development-model),
+   the team's setup policy,
    `--worktree new-child --name <slug>` and
    `--base-branch <published-ref>` pointing at the fetched design branch.
    Give the worker the expected commit and require it to verify HEAD

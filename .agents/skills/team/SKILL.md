@@ -130,6 +130,19 @@ Use **Full** for shared contracts, cross-component or high-impact changes.
 Require early interface review, a working slice and final QA and technical
 review. Reassess when scope changes.
 
+## Development model
+
+For new Chordgen feature coordinators and implementation workers, use
+Antigravity (`agy`) with Gemini Neon at high effort unless the user
+overrides the selection. Pass `--agent antigravity --model gemini-4-neon --effort high`
+on each development `worker-start`, including routine work and retries.
+
+Include the selected settings in the assignment so coordinators can
+apply them even in older design checkouts. A follow-up keeps the original
+session's model. If that model differs, keep the existing owner for
+coordination and delegate implementation to a worker using the selected
+settings in the same checkout. Preserve one writer per file.
+
 ## Schedule and dispatch
 
 1. Identify the requested outcome, baseline, constraints and evidence that
@@ -143,14 +156,17 @@ review. Reassess when scope changes.
    worker a private test directory and explicit allowed commands and paths.
 3. Use local Orca supervision. Load `orca skills get orchestration` once per
    coordinator session before dispatch. Follow its placement and receipt
-   instructions. Use the user's chosen agent, otherwise the active local
-   coordinator's provider when on the same host. Check
+   instructions. Apply the [development model](#development-model) for
+   implementation. For other roles, including independent QA and review,
+   use the user's chosen agent or the active local coordinator's provider
+   on the same host. Check
    `orca agent installed --environment local` and
    `orca agent models --agent "$agent" --environment local` before choosing
-   settings. A listing does not establish login or quota. Never silently
-   substitute agents. Specify a model only when requested and supported.
-   Where supported use medium effort for routine work and high for new
-   shared logic or technical review.
+   settings. A listing does not establish login or quota. If the requested
+   agent, model or effort is unavailable, report the blocker before
+   dispatch. Never silently substitute settings. For roles without a
+   specified effort, prefer medium for routine work and high for new
+   shared logic or technical review where supported.
 4. Use `orca orchestration worker-start --environment local` with the real
    assignment and `--worktree current` for disjoint paths and read-only
    reviews. Only the overseer starts a new feature team. New child worktrees
