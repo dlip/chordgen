@@ -1,0 +1,312 @@
+namespace chordgen
+
+// The embedded defaults are JSON, so their scalar types distinguish strings,
+// integers, floats and booleans even when an explicit YAML value is quoted.
+priv fn validate_field(view: ConfigView, base: yaml.NodeId, id: yaml.NodeId,
+                       key: str, mut cfg: Settings) fails { Invalid } {
+    if view.explicit.kind(id) == .Scalar {
+        let tagged_float = numeric_tag(view.explicit, id, key)?
+        if view.defaults.as_bool(base).is_some() {
+            let raw = cfg.value(key)
+            if !output_string(view.explicit, id, raw)? {
+                let n = report_number(view.explicit, id, raw, key)?
+                cfg.values.insert(key.clone(), if n == "-0" { "0" } else { n })
+            }
+            match std.text.lower(cfg.value(key)) {
+                "y" | "t" => cfg.values.insert(key.clone(), "true"),
+                "n" | "f" => cfg.values.insert(key.clone(), "false"),
+                _ => { let _ = cfg.flag(key)? },
+            }
+        } else if view.defaults.as_i64(base).is_some() {
+            let number = diagnostic_integer(view.explicit, id, key)?
+            cfg.values.insert(key.clone(), "$number")
+        } else if view.defaults.as_f64(base).is_some() {
+            let raw = cfg.value(key)
+            if (tagged_float || implicit_scalar(view.explicit, id)) && raw.contains(":") && !output_string(view.explicit, id, raw)? {
+                let number: f64 = 0.0
+                for part in raw.replace("_", "").split(":") {
+                    let n = try { std.num.parse_f64(part)? } catch { _ => fail Invalid { message: "Invalid number at $key" } }
+                    number = number * 60.0 + (if n < 0.0 { -n } else { n })
+                }
+                cfg.values.insert(key.clone(), if raw.starts_with("-") { "-$number" } else { "$number" })
+            } else if !output_string(view.explicit, id, raw)? {
+                if tagged_float || raw.contains(".") {
+                    cfg.values.insert(key.clone(), raw.replace("_", ""))
+                } else {
+                    let number = report_number(view.explicit, id, raw, key)?
+                    cfg.values.insert(key.clone(), number)
+                }
+            }
+            // Pydantic also accepts separators between decimal digits in strings.
+            if cfg.value(key).contains("_") {
+                cfg.values.insert(key.clone(), card_digits(cfg.value(key)))
+            }
+            let value = cfg.number(key)?
+            if !std.f64.is_finite(value) || (key == "assignment.frequency_exponent" && value <= 0.0) {
+                fail Invalid { message: "Invalid number at $key" }
+            }
+        } else {
+            require_string(view.explicit, id, key)?
+        }
+    } else if key == "assignment.priority_tiers" {
+        let previous = 0i64
+        let tiers = Vec.new<str>()
+        for i in 0..view.explicit.child_count(id) {
+            let .Some(item) = view.explicit.at(id, i) else { break }
+            let _ = numeric_tag(view.explicit, item, key)?
+            let cutoff = diagnostic_integer(view.explicit, item, key)?
+            if cutoff <= previous { fail Invalid { message: "Tier cutoffs must increase from zero" } }
+            previous = cutoff
+            tiers.push("$cutoff")
+        }
+        cfg.lists.insert(key.clone(), move tiers)
+    } else {
+        // All other sequences and both sides of every translation map are strings.
+        for i in 0..view.explicit.child_count(id) {
+            if view.explicit.at(id, i) is .Some(item) { require_string(view.explicit, item, key)? }
+        }
+    }
+}
+
+// PyYAML resolves unquoted legacy booleans and octal integers before
+// Pydantic coerces numeric fields. Quoted digits stay decimal.
+priv fn implicit_scalar(doc: yaml.Doc, id: yaml.NodeId) -> bool {
+    doc.scalar_style(id) == .Plain && !doc.tag(id).is_some()
+}
+
+// PyYAML removes separators and a sign before choosing the radix.
+// Only then does integer conversion consume surrounding whitespace.
+priv fn tagged_integer(raw: str, key: str) -> i64 fails { Invalid } {
+    // Python integer conversion excludes ASCII information separators,
+    // even though word trimming treats them as whitespace.
+    for ch in raw.chars() {
+        if ch >= 28 && ch <= 31 { fail Invalid { message: "Invalid YAML integer at $key" } }
+    }
+    let text = raw.replace("_", "")
+    let sign = if text.starts_with("-") { "-" } else { "" }
+    let digits = if text.starts_with("-") || text.starts_with("+") { text[1..].clone() } else { text }
+    if digits.is_empty() { fail Invalid { message: "Empty YAML integer at $key" } }
+    try {
+        if digits.starts_with("0") {
+            // PyYAML strips a binary or hex prefix before calling int(body,
+            // radix). That conversion itself allows one matching prefix.
+            let hex = digits.starts_with("0x")
+            let binary = digits.starts_with("0b")
+            let radix = if hex { 16u8 } else if binary { 2u8 } else { 8u8 }
+            let prefix = if hex { "0x" } else if binary { "0b" } else { "0o" }
+            let start = if hex || binary { 2u64 } else { 0u64 }
+            let body = card_digits(digits[start..])
+            let negative = body.starts_with("-")
+            let pos = if negative || body.starts_with("+") { 1u64 } else { 0u64 }
+            if std.text.lower(body[pos..]).starts_with(prefix) { pos += 2 }
+            if pos == body.len() || body.byte(pos) == '+' || body.byte(pos) == '-' {
+                fail Invalid { message: "Invalid YAML integer at $key" }
+            }
+            let polarity = if negative != (sign == "-") { "-" } else { "" }
+            return std.num.parse_i64_radix("$polarity${body[pos..]}", radix)?
+        }
+        let result = 0i64
+        for part in digits.split(":") {
+            let decimal = card_digits(part)
+            let value = std.num.parse_i64("$sign$decimal")?
+            result = std.i64.checked_add(std.i64.checked_mul(result, 60)?, value)?
+        }
+        result
+    } catch { _ => fail Invalid { message: "Invalid YAML integer at $key" } }
+}
+
+priv fn report_number(doc: yaml.Doc, id: yaml.NodeId, raw: str, key: str) -> str fails { Invalid } {
+    if doc.tag(id) is .Some(tag) {
+        if std.bytes.eq(tag, "tag:yaml.org,2002:int") { return "${tagged_integer(raw, key)?}" }
+    }
+    output_number(doc, id, raw, key)?
+}
+
+// Explicit YAML tags take precedence over the plain-scalar resolver.
+priv fn numeric_tag(doc: yaml.Doc, id: yaml.NodeId, key: str) -> bool fails { Invalid } {
+    let .Some(tag) = doc.tag(id) else { return false }
+    if std.bytes.eq(tag, "tag:yaml.org,2002:float") { return true }
+    if std.bytes.eq(tag, "tag:yaml.org,2002:str") { return false }
+    let raw = scalar(doc, id)?
+    if std.bytes.eq(tag, "tag:yaml.org,2002:int") {
+        let _ = tagged_integer(raw, key)?
+        return false
+    } else if std.bytes.eq(tag, "tag:yaml.org,2002:bool") {
+        match std.text.lower(raw) {
+            "true" | "false" | "on" | "off" | "yes" | "no" => { return false },
+            _ => {}
+        }
+    }
+    fail Invalid { message: "Invalid YAML scalar at $key" }
+}
+
+priv fn diagnostic_integer(doc: yaml.Doc, id: yaml.NodeId, key: str) -> i64 fails { Invalid } {
+    let raw = scalar(doc, id)?
+    if !output_string(doc, id, raw)? {
+        let normalized = report_number(doc, id, raw, key)?
+        return try { std.num.parse_i64(normalized)? } catch { _ => fail Invalid { message: "Expected integer at $key" } }
+    }
+    let value = raw.trim()
+    // Accept a zero fractional part without rounding fractional inputs to integers.
+    let end = value.len()
+    while end > 0 && value.byte(end - 1) == '0' { end -= 1 }
+    if end > 0 && value.byte(end - 1) == '.' && (end < value.len() || implicit_scalar(doc, id)) {
+        end -= 1
+    } else { end = value.len() }
+    let digits = value[0..end].clone()
+    if digits.contains("_") {
+        for i in 0..end {
+            if digits.byte(i) != '_' { continue }
+            if i == 0 || i + 1 == end || digits.byte(i - 1) < '0' || digits.byte(i - 1) > '9' ||
+                digits.byte(i + 1) < '0' || digits.byte(i + 1) > '9' {
+                fail Invalid { message: "Expected integer at $key" }
+            }
+        }
+        digits = std.text.replace(digits, "_", "")
+    }
+    try { std.num.parse_i64(digits)? } catch {
+        _ => { fail Invalid { message: "Expected integer at $key" } }
+    }
+}
+
+priv fn require_string(doc: yaml.Doc, id: yaml.NodeId, key: str) fails { Invalid } {
+    if !output_string(doc, id, scalar(doc, id)?)? {
+        fail Invalid { message: "Expected string at $key" }
+    }
+}
+
+// Direct YAML field lookup cannot see inherited settings such as gen.file.
+priv fn reject_merges(doc: yaml.Doc, id: yaml.NodeId) fails { Invalid } {
+    for i in 0..doc.pair_count(id) {
+        let .Some(key) = doc.at(id, i * 2) else { break }
+        let .Some(value) = doc.at(id, i * 2 + 1) else { break }
+        let tagged = if doc.tag(key) is .Some(tag) { std.bytes.eq(tag, "tag:yaml.org,2002:merge") } else { false }
+        if tagged || (implicit_scalar(doc, key) && doc.as_str(key) == .Some("<<")) {
+            fail Invalid { message: "YAML merge keys are unsupported in diagnostic settings" }
+        }
+        if doc.kind(value) == .Map { reject_merges(doc, value)? }
+    }
+}
+
+priv fn diagnostic_settings(text: str) -> Settings fails { yaml.Error, Invalid, std.json.Bad } {
+    let view = config_view(text)?
+    if view.explicit.root_id() is .Some(root) { reject_merges(view.explicit, root)? }
+    let cfg = read_settings(view, "", true, true)?
+    cfg.replacements = cfg.maps.remove("key_replacement") ?? Map.new<str,str>()
+    validate_alts(cfg)?
+    let mode = cfg.value("drill.mode")
+    if mode != "count" && mode != "time" { fail Invalid { message: "Invalid drill mode $mode" } }
+    let formats: Vec<str> = ["qmk", "zmk", "kanata", "training", "charachorder"]
+    for name in cfg.list("output.formats") {
+        if !formats.contains(name) { fail Invalid { message: "Unknown output format $name" } }
+    }
+    let kind = cfg.value("keyboard.type")
+    if kind != "standard" && kind != "directional" { fail Invalid { message: "Unknown keyboard $kind" } }
+    // Check both layout literals. The caller resolves the active layout geometry.
+    let layouts = std.json.decode<Map<str,Vec<str>>>(layouts_data())?
+    for family in ["standard", "directional"] {
+        let name = cfg.value("keyboard.$family.layout")
+        if name == "custom" { continue }
+        let rows = layouts.lookup(name) ?? []
+        let positions = if family == "standard" { fingers_data() } else { switches_data() }
+        if rows.len() != std.json.decode<Vec<Vec<u64>>>(positions)?.len() {
+            fail Invalid { message: "Unknown $family layout $name" }
+        }
+    }
+    cfg
+}
+
+test "diagnostic settings resolve legacy learn and relative generation keys" {
+    let cfg = diagnostic_settings("gen: {file: absent/words.csv, key_replacement: {q: k}}\ntrain: {leech_threshold: 0}")?
+    assert cfg.value("file") == "absent/words.csv"
+    assert cfg.replacements.lookup("q") == .Some("k")
+    assert layout(cfg)?.kind == "standard"
+    assert cfg.integer("learn.leech_threshold")? == 0
+    assert diagnostic_settings("learn: {}\ntrain: false")?.integer("learn.leech_threshold")? == 8
+    let _ = diagnostic_settings(config_defaults_data())?
+    let _ = diagnostic_settings("theme: '123'\noutput: {formats: [], qmk: {key_codes: {'1': 'true'}}}")?
+    let _ = diagnostic_settings("gen: {assignment: {priority_tiers: [1, 3]}, keyboard: {directional: {layout: stained}}}")?
+}
+
+test "diagnostic integer coercion follows YAML quoting and applies to legacy and inactive fields" {
+    let cfg = diagnostic_settings("train: {leech_threshold: 010}\noutput: {formats: [], zmk: {limit: 8.0}}")?
+    assert cfg.integer("learn.leech_threshold")? == 8
+    assert cfg.integer("output.zmk.limit")? == 8
+    assert diagnostic_settings("learn: {slow_wpm_fraction: 010}")?.number("learn.slow_wpm_fraction")? == 8.0
+    assert diagnostic_settings("learn: {leech_threshold: -010}")?.integer("learn.leech_threshold")? == -8
+    assert diagnostic_settings("learn: {leech_threshold: 8.0}")?.integer("learn.leech_threshold")? == 8
+    assert diagnostic_settings("learn: {leech_threshold: '010'}")?.integer("learn.leech_threshold")? == 10
+    let quoted = diagnostic_settings("gen: {ignore_words: ['on', 'OFF', 'yes', 'No']}")?
+    assert quoted.list("ignore_words")[0] == "on"
+}
+
+test "diagnostics respect YAML numeric syntax and quoted dates" {
+    assert diagnostic_settings("gen: {debug: y}")?.flag("debug")?
+    assert diagnostic_settings("learn: {leech_threshold: 1_0}")?.integer("learn.leech_threshold")? == 10
+    assert diagnostic_settings("learn: {leech_threshold: 0x8}")?.integer("learn.leech_threshold")? == 8
+    assert diagnostic_settings("learn: {leech_threshold: 8.}")?.integer("learn.leech_threshold")? == 8
+    assert diagnostic_settings("theme: '2024-01-01'")?.value("theme") == "2024-01-01"
+}
+
+test "diagnostics preserve Python generated numeric-looking strings" {
+    let cfg = diagnostic_settings("gen:\n  ignore_words:\n  - 08\n  - 0078\n  - 1e3\n  - '1_0'")?
+    let words = cfg.list("ignore_words")
+    assert words[0] == "08" && words[1] == "0078" && words[2] == "1e3" && words[3] == "1_0"
+    assert diagnostic_settings("learn: {leech_threshold: 0_10}")?.integer("learn.leech_threshold")? == 8
+    assert diagnostic_settings("learn: {leech_threshold: 0b1000}")?.integer("learn.leech_threshold")? == 8
+    assert diagnostic_settings("learn: {leech_threshold: '1_0'}")?.integer("learn.leech_threshold")? == 10
+}
+
+test "diagnostics never silently default a merged dictionary" {
+    for text in ["defaults: &d {file: absent.csv}\ngen: {<<: *d}", "<<: {gen: {file: absent.csv}}",
+                 "output: {zmk: {<<: {limit: 10}}}"] {
+        let rejected = try {
+            let _ = diagnostic_settings(text)?
+            false
+        } catch { Invalid { message } => message.contains("merge"), _ => ? }
+        assert rejected
+    }
+    let _ = diagnostic_settings("output: {qmk: {key_codes: {'<<': KC_A}}}")?
+}
+
+test "diagnostic settings reject invalid fields even in inactive sections" {
+    for text in [
+        "false", "[]", "null", "gen: {file: false}",
+        "gen: {debug: maybe}",
+        "gen: {keyboard: {directional: {layout: qwerty}}}",
+        "gen: {keyboard: {type: invalid}}",
+        "gen: {keyboard: {standard: {scissor_penalty: bad}}}",
+        "gen: {assignment: {priority_tiers: [2, 2]}}",
+        "gen: {assignment: {frequency_exponent: 0}}",
+        "gen: {alts: {noun: {forms: [past]}}}",
+        "gen: {ignore_words: [null]}",
+        "gen: {ignore_words: [on]}",
+        "output: {formats: [], qmk: {chord_keys: [OFF]}}",
+        "output: {formats: [], zmk: {limit: 8.01}}",
+        "gen: {assignment: {priority_tiers: [9, 010]}}",
+        "output: {formats: [csv]}",
+        "output: {formats: [], zmk: {limit: many}}",
+        "output: {kanata: {key_mapping: {a: false}}}",
+        "output: {qmk: {key_codes: {1: KC_A}}}",
+        "output: {training: {file: null}}",
+        "learn: {target_retention: bad}",
+        "train: {leech_threshold: 1.5}",
+        "drill: {mode: words}",
+        "book: {always_show_chords: sometimes}",
+        "theme: 123",
+        "theme: 2024-01-01",
+        "theme: 2024-01-01T12:00:00Z",
+        "theme: 0_10",
+        "theme: 0b1000",
+        "learn: {leech_threshold: '1__0'}",
+        "gen: {ignore_words: [2025-01-01]}",
+        "learn: {leech_threshold: '8.'}",
+        "learn: {leech_threshold: '0x8'}",
+    ] {
+        let rejected = try {
+            let _ = diagnostic_settings(text)?
+            false
+        } catch { Invalid { .. } => true, _ => ? }
+        assert rejected
+    }
+}

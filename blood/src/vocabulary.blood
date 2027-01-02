@@ -1,0 +1,185 @@
+namespace chordgen
+
+struct SourceRow {
+    word: str
+    tag: str
+    frequency: str
+}
+
+struct Seed {
+    word: str
+    lower: str
+    category: str
+    frequency: f64
+}
+
+// Python str.strip includes four ASCII separators beyond Unicode White_Space.
+priv fn source_strip(value: str) -> str {
+    let start = 0u64
+    let end = 0u64
+    let at = 0u64
+    while at < value.len() {
+        let ch = std.text.decode_char(value, at)
+        if std.text.is_whitespace(ch.c) || (ch.c >= 28 && ch.c <= 31) {
+            if start == at { start += ch.len }
+        } else {
+            end = at + ch.len
+        }
+        at += ch.len
+    }
+    if end <= start { "" } else { value[start..end].clone() }
+}
+
+priv fn seed_spelling(word: str) -> bool {
+    if word.len() == 1 { return word == "a" || word == "i" || word == "A" || word == "I" }
+    let start = if word.starts_with("'") { 1u64 } else { 0u64 }
+    let embedded = false
+    for i in start..word.len() {
+        let b = word.byte(i)
+        if std.text.is_ascii_alpha(b) { continue }
+        if b != 39 || embedded || i == start || i + 1 == word.len() { return false }
+        embedded = true
+    }
+    word.len() > start
+}
+
+priv fn seed_categories() -> Map<str,str> fails { Invalid } {
+    let tags = Map.new<str,str>()
+    for word in ["this", "that", "these", "those"] {
+        tags.insert(word.clone(), "demonstrative")
+    }
+    try {
+        for category in ["number", "modal"] {
+            let data = if category == "number" { numbers_data() } else { modals_data() }
+            for pair in std.json.decode<Vec<Vec<str>>>(data)? {
+                for word in pair {
+                    if !word.is_empty() { tags.insert(word.clone(), category.clone()) }
+                }
+            }
+        }
+    } catch {
+        std.json.Bad { .. } => fail Invalid { message: "Invalid vocabulary tables" }
+    }
+    tags
+}
+
+// Python float() permits separators only between decimal digits.
+priv fn source_frequency(raw: str) -> Option<f64> {
+    let text = source_strip(raw)
+    if text.contains("_") {
+        for i in 0..text.len() {
+            if text.byte(i) != '_' { continue }
+            if i == 0 || i + 1 == text.len() || !std.text.is_ascii_digit(text.byte(i - 1))
+                || !std.text.is_ascii_digit(text.byte(i + 1)) { return .None }
+        }
+        text = text.replace("_", "")
+    }
+    .Some(std.num.parse_f64(text) ?? return .None)
+}
+
+priv fn seed_candidate(row: SourceRow, tags: Map<str,str>, minimum: f64) -> Option<Seed> fails { Invalid } {
+    let frequency = source_frequency(row.frequency) ?? return .None
+    if !std.f64.is_finite(frequency) { fail Invalid { message: "Nonfinite source frequency" } }
+    if frequency < minimum { return .None }
+    let word = row.word.clone()
+    let lower = std.text.lower(word)
+    let category = ""
+    match lower {
+        "ca" | "wo" | "ai" | "co" | "na" | "da" => return .None,
+        "s" | "re" | "m" | "ve" | "ll" | "d" | "n't" => {
+            if lower != "n't" { lower = "'$lower" }
+            word = lower.clone()
+            category = "contraction"
+        },
+        _ => {
+            if !seed_spelling(word) { return .None }
+            let tag = std.text.lower(source_strip(row.tag))
+            match tag {
+                "name" | "letter" => return .None,
+                "noun" | "verb" | "adjective" | "adverb" | "pronoun" => category = tag.clone(),
+                _ => {},
+            }
+            category = if lower == "eh" { "" } else { tags.lookup(lower) ?? category }
+        },
+    }
+    .Some(Seed { word, lower, category, frequency })
+}
+
+priv fn seed_csv(rows: [SourceRow], size: i64, minimum: f64) -> Vec<u8> fails { Invalid } {
+    let tags = seed_categories()?
+    let seen = Set.new<str>()
+    let selected = Vec.new<Seed>()
+    for row in rows {
+        let seed = seed_candidate(row, tags, minimum)? ?? continue
+        if seen.insert(seed.lower.clone()) { selected.push(move seed) }
+    }
+    selected.sort_by { a, b =>
+        if a.frequency == b.frequency { a.lower.cmp(b.lower) } else { b.frequency.cmp(a.frequency) }
+    }
+    let n = selected.len().to_i64()
+    let count = if size < 0 { std.num.max(0i64, n + size) } else { std.num.min(n, size) }
+    let out = std.bytes.Bytes.new()
+    emit_row(mut out, columns())
+    for i in 0..count.to_u64() {
+        let row = selected[i]
+        let score = std.text.fmt_f64_fixed_ties_even(row.frequency, 2)
+        let fields: Vec<str> = [row.word.clone(), "", "false", row.category.clone(), score, "", "", ""]
+        emit_row(mut out, fields)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+test "seed selection preserves the first eligible spelling and ranks before rounding" {
+    let rows = uk_rows("Spelling\tDomPoS\tLogFreq(Zipf)\ncat\tName\t8\ncat\tverb\t2\nCat\t Noun \t4.125\ncat\tverb\t9\naaa\tArticle\t4.124\nDOG\tVerb\t4.125\nbad\tVerb\tno\n")?
+    let header = "word,chord,pinned,category,frequency,alt1,alt2,alt3\n"
+    assert std.text.from_utf8_slice(seed_csv(rows, 0, 3.0)?)? == header
+    assert std.text.from_utf8_slice(seed_csv(rows, -9, 3.0)?)? == header
+    assert std.text.from_utf8_slice(seed_csv(rows, -1, 3.0)?)? == "${header}Cat,,false,noun,4.12,,,\nDOG,,false,verb,4.12,,,\n"
+    assert std.text.from_utf8_slice(seed_csv(rows, 1, 3.0)?)? == "${header}Cat,,false,noun,4.12,,,\n"
+}
+
+test "seed contractions precede exclusions and closed classes follow them" {
+    let rows = uk_rows("Spelling\tDomPoS\tLogFreq(Zipf)\nRE\tLetter\t7\nN'T\tName\t6\nWill\tName\t9\nEH\tVerb\t5\nThose\tArticle\t4\nMUST\tVerb\t3\nfirst\tAdjective\t2\nTwo\tNoun\t1\nother\tNumber\t0\n")?
+    let csv_data = seed_csv(rows, 30, 0.0)?
+    assert std.text.from_utf8_slice(csv_data)? == "word,chord,pinned,category,frequency,alt1,alt2,alt3\n're,,false,contraction,7.00,,,\nn't,,false,contraction,6.00,,,\nEH,,false,,5.00,,,\nThose,,false,demonstrative,4.00,,,\nMUST,,false,modal,3.00,,,\nfirst,,false,number,2.00,,,\nTwo,,false,number,1.00,,,\nother,,false,,0.00,,,\n"
+}
+
+test "seed accepts ASCII words and at most one internal apostrophe without trimming US cells" {
+    let tags = seed_categories()?
+    for word in ["", " ca ", "CA", "wo", "ai", "Co", "NA", "da", "e", "é", "İ", " cat", "dog ", "2nd", "a-b", "'", "''a", "a'", "a'b'c"] {
+        let row = SourceRow { word: word.clone(), tag: "noun", frequency: "8" }
+        assert seed_candidate(row, tags, 0.0)?.is_none()
+    }
+    for word in ["I", "a", "ma'am", "o'clock", "'a'b", "'re"] {
+        let row = SourceRow { word: word.clone(), tag: "Pronoun", frequency: " 2.675 " }
+        let seed = seed_candidate(row, tags, 0.0)? ?? fail Invalid { message: "Dropped $word" }
+        assert seed.category == "pronoun"
+        assert seed.word == word
+    }
+}
+
+test "seed parses signed decimal and exponent values before formatting" {
+    let rows = uk_rows("Spelling\tDomPoS\tLogFreq(Zipf)\ncat\tnoun\t2.675\ndog\tnoun\t-1_0e-1\nnone\tnoun\t1__0\n")?
+    let result = seed_csv(rows, 10, -1.0)?
+    assert std.text.from_utf8_slice(result)?.ends_with("cat,,false,noun,2.67,,,\ndog,,false,noun,-1.00,,,\n")
+}
+
+test "seed rejects nonfinite scores even on duplicates and below the cutoff" {
+    for score in ["NaN", "+Inf", "-Inf", "infinity", "1e+999", "-1E999"] {
+        let rows: Vec<SourceRow> = [
+            SourceRow { word: "cat", tag: "noun", frequency: "4" },
+            SourceRow { word: "Cat", tag: "noun", frequency: score.clone() },
+        ]
+        let rejected = try {
+            let _csv = seed_csv(rows, 1, 3.0)?
+            false
+        } catch { Invalid { .. } => true }
+        assert rejected
+    }
+}
+
+test "seed skips absent and malformed scores and accepts signed exponents" {
+    let rows = uk_rows("Spelling\tDomPoS\tLogFreq(Zipf)\ncat\tnoun\t+4E+1\ndog\tnoun\t-2e-1\nmissing\tnoun\nbad\tnoun\t1e+\n")?
+    let result = seed_csv(rows, 10, -1.0)?
+    assert std.text.from_utf8_slice(result)? == "word,chord,pinned,category,frequency,alt1,alt2,alt3\ncat,,false,noun,40.00,,,\ndog,,false,noun,-0.20,,,\n"
+}

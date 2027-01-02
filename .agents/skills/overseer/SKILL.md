@@ -1,6 +1,6 @@
 ---
 name: overseer
-description: "Use $overseer run to supervise Chordgen feature teams in Orca and retire verified worktrees. Use $overseer status for read-only progress."
+description: "Use $overseer run to supervise Chordgen feature teams in Orca and retire shipped branches and worktrees. Use $overseer status for read-only progress."
 ---
 
 # Launch and clean up feature teams
@@ -48,7 +48,8 @@ make product decisions for a team. Status requests have no side effects.
    repository and design commit in the task brief. Keep the run, task,
    dispatch, host and actual worktree identity from the receipt.
 4. Use `orca orchestration worker-start --environment local` with the
-   task, verified local agent, the team's setup policy,
+   task, the team's verified [development model flags](../team/SKILL.md#development-model),
+   the team's setup policy,
    `--worktree new-child --name <slug>` and
    `--base-branch <published-ref>` pointing at the fetched design branch.
    Give the worker the expected commit and require it to verify HEAD
@@ -103,9 +104,12 @@ The overseer never ships or merges. Follow the [shipping boundary](../team/SKILL
    policy. Never force, bypass a failed hook or run broad cleanup. Check
    the removal receipt and actual worktree list. Delete only a recorded,
    integrated temporary local branch with safe Git deletion after checking
-   its current tip. Retain the published design ref. A separate explicit
-   user instruction is required to retire that exact ref, with a lease on
-   its verified tip and a final remote check. Never delete protected refs.
-4. Record delivery separately from cleanup. Stop on uncertainty, preserve
+   its current tip.
+4. By default [retire the shipped design branch](../team/SKILL.md#retire-shipped-branches)
+   locally and on `origin` under the same lock. Use the approved **design**
+   ID for the lease. The implementation commit is on `dlip/blood`.
+   This also applies when resuming verified delivery after the child
+   worktree is already gone. Never recreate a workspace for cleanup.
+5. Record delivery separately from cleanup. Stop on uncertainty, preserve
    the remainder and report blockers. Retry only unverified steps. Never
    restart implementation because cleanup failed.

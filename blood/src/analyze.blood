@@ -1,0 +1,272 @@
+namespace chordgen
+
+priv struct WordCount {
+    key: str
+    count: u64
+}
+
+priv struct Recommendation {
+    target: str
+    count: u64 = 0
+    prerequisite: bool = false
+    forms: Vec<str> = []
+}
+
+priv struct RecallComparison {
+    form: Evidence
+    count: u64
+    ordinary: f64
+    saved: f64
+}
+
+priv fn analysis_coverage(count: u64, total: u64) -> str {
+    let percent = if total == 0 { 0.0 } else { (100.0 * count.to_f64()) / total.to_f64() }
+    "$count/$total (${std.text.fmt_f64_fixed_ties_even(percent, 1)}%)"
+}
+
+priv fn frequencies(mut out: str, title: str, mut words: Vec<WordCount>, limit: u64) {
+    words.sort_by { a, b =>
+        if a.count == b.count { a.key.cmp(b.key) } else { b.count.cmp(a.count) }
+    }
+    out.push("\n$title:\n")
+    if words.is_empty() { out.push("  None\n") }
+    for i in 0..words.len() {
+        if i == limit { break }
+        out.push("  ${words[i].key}: ${words[i].count}\n")
+    }
+}
+
+priv fn recall_estimates(mut out: str, mut comparisons: Vec<RecallComparison>, limit: u64) {
+    if comparisons.is_empty() {
+        out.push("Speed comparison needs --baseline-wpm and current unassisted recall observations.\n")
+        return
+    }
+    comparisons.sort_by { a, b =>
+        if a.saved == b.saved { a.form.mapping.lower.cmp(b.form.mapping.lower) } else { a.saved.cmp(b.saved) }
+    }
+    out.push("Recall vs supplied baseline (estimates; input method is not detected):\n")
+    for i in 0..comparisons.len() {
+        if i == limit { break }
+        let c = comparisons[i]
+        let recall = std.text.fmt_f64_fixed_ties_even(c.form.median, 2)
+        let ordinary = std.text.fmt_f64_fixed_ties_even(c.ordinary, 2)
+        let saved = std.text.fmt_f64_fixed_ties_even(c.saved, 2)
+        let sign = if c.saved < 0.0 { "" } else { "+" }
+        let label = if c.saved < 0.0 { "slower than baseline" } else { "potential saving" }
+        out.push("  ${c.form.mapping.word}: recall ${recall}s (n=${c.form.samples}), baseline ${ordinary}s; ")
+        out.push("$sign${saved}s over ${c.count} tokens ($label)\n")
+    }
+}
+
+priv fn analyze(view: History, tokens: [DocumentToken], limit: u64, baseline: f64) -> str fails { Invalid } {
+    if limit == 0 { fail Invalid { message: "limit must be positive" } }
+    if baseline < 0.0 || !std.f64.is_finite(baseline) {
+        fail Invalid { message: "baseline WPM must be finite and positive" }
+    }
+    let counts = Map.new<str,u64>()
+    let total = 0u64
+    for token in tokens {
+        if !token.word || token.key.is_empty() { continue }
+        let count = counts.lookup(token.key) ?? 0
+        counts.insert(token.key.clone(), count + 1)
+        total += 1
+    }
+
+    // Keep exact progress keys separate from the normalized document index.
+    let spellings = Map.new<str,str>()
+    let mastered_keys = Set.new<str>()
+    let legacy = 0u64
+    for word in view.mappings.keys_view() {
+        let .Some(m) = view.mappings.lookup(word) else { continue }
+        spellings.insert(m.lower.clone(), word.clone())
+        if view.entries.lookup(word) is .Some(entry) {
+            if entry.identity == .Legacy { legacy += 1 }
+            if entry.state == 2 && (entry.identity == .Current || entry.identity == .Legacy) {
+                let _ = mastered_keys.insert(m.lower.clone())
+            }
+        }
+    }
+    let primary = 0u64
+    let alt = 0u64
+    let mastered = 0u64
+    let measured = 0u64
+    let uncovered = Vec.new<WordCount>()
+    let unlearned = Vec.new<WordCount>()
+    let groups = Map.new<str,u64>()
+    let next = Vec.new<Recommendation>()
+    let comparisons = Vec.new<RecallComparison>()
+    // Visiting keys in order keeps each family's displayed forms alphabetical.
+    let keys = counts.keys()
+    keys.sort()
+    for key in keys {
+        let count = counts.lookup(key) ?? 0
+        let .Some(word) = spellings.lookup(key) else {
+            uncovered.push(WordCount { key: key.clone(), count })
+            continue
+        }
+        let .Some(m) = view.mappings.lookup(word) else { fail Invalid { message: "Missing mapping $word" } }
+        if m.slot == 0 { primary += count } else { alt += count }
+        if mastered_keys.contains(key) {
+            mastered += count
+        } else {
+            unlearned.push(WordCount { key: key.clone(), count })
+            let base = practice_key(m.base)
+            let prerequisite = m.slot != 0 && !mastered_keys.contains(base)
+            let target = if prerequisite { base.clone() } else { key.clone() }
+            let index = groups.lookup(target) ?? next.len()
+            if index == next.len() {
+                groups.insert(target.clone(), index)
+                next.push(Recommendation { target })
+            }
+            next[index].count += count
+            if prerequisite { next[index].prerequisite = true }
+            next[index].forms.push(word.clone())
+        }
+        let .Some(entry) = view.entries.lookup(word) else { continue }
+        if entry.identity != .Current { continue }
+        let form = evidence(m, entry.raw)
+        if form.samples == 0 { continue }
+        measured += count
+        if baseline > 0.0 {
+            let ordinary = 12.0 * (characters(word).len() + 1).to_f64() / baseline
+            if !std.f64.is_finite(ordinary) {
+                fail Invalid { message: "Baseline seconds out of range for $word" }
+            }
+            let saved = count.to_f64() * (ordinary - form.median)
+            if !std.f64.is_finite(saved) {
+                fail Invalid { message: "Estimated savings out of range for $word" }
+            }
+            comparisons.push(RecallComparison { form, count, ordinary, saved })
+        }
+    }
+    let assigned = primary + alt
+    let out = "Word tokens: $total; unique words: ${keys.len()}\n"
+    out.push("Assigned coverage: ${analysis_coverage(assigned, total)}\n")
+    out.push("  Primary: $primary; alt: $alt\n")
+    out.push("Independently learned coverage: ${analysis_coverage(mastered, total)}\n")
+    out.push("Coverage uses normalized words; punctuation/non-word tokens are not measured.\n")
+    out.push("CSV availability is not a firmware deployment check.\n")
+    if legacy > 0 { out.push("Legacy mapping identity unknown for $legacy cards; mastery is provisional.\n") }
+    frequencies(mut out, "Frequent uncovered words", mut uncovered, limit)
+    frequencies(mut out, "Available but unlearned", mut unlearned, limit)
+    next.sort_by { a, b =>
+        if a.count == b.count { a.target.cmp(b.target) } else { b.count.cmp(a.count) }
+    }
+    out.push("\nNext to learn (potential token coverage, not measured speed benefit):\n")
+    if next.is_empty() { out.push("  None\n") }
+    for i in 0..next.len() {
+        if i == limit { break }
+        let r = next[i]
+        let word = spellings.lookup(r.target) ?? r.target.clone()
+        let label = if r.prerequisite { "base first, then listed forms" } else { "independent form" }
+        let forms = std.text.join(r.forms, ", ")
+        out.push("  $word: ${r.count} tokens [$label]; $forms\n")
+    }
+    out.push("\nAssigned tokens without current unassisted recall data: ${assigned-measured}\n")
+    recall_estimates(mut out, mut comparisons, limit)
+    out
+}
+
+priv fn analysis_tokens(keys: [str]) -> Vec<DocumentToken> {
+    let tokens = Vec.new<DocumentToken>()
+    for key in keys {
+        tokens.push(DocumentToken { display: key.clone(), word: true, key: key.clone(), paragraph: 0 })
+    }
+    tokens
+}
+
+test "analysis groups absent bases before applying independent ranking limits" {
+    let data = read_csv("word,chord,alt1,alt2\nLook,lk,looks,Looked\nact,ac,,\nold,od,,\n")?
+    let mappings = practice_mappings(data.entries, "standard", [["l","k"]])
+    let card = r#"{"card_id":1,"state":2,"step":null,"difficulty":2,"stability":1,"due":"2024-02-29T00:00:00Z","last_review":null}"#
+    let view = history("{\"version\":4,\"words\":{\"old\":{\"card\":$card},\"look\":{\"card\":$card}}}", mappings)?
+    let tokens = analysis_tokens(["looks","looks","looked","looked","act","act","act","z","a"])
+    let report = analyze(view, tokens, 1, 0.0)?
+    assert report.contains("Assigned coverage: 7/9 (77.8%)\n  Primary: 3; alt: 4")
+    assert report.contains("Legacy mapping identity unknown for 1 cards")
+    assert report.contains("Frequent uncovered words:\n  a: 1\n\nAvailable but unlearned:\n  act: 3\n\nNext")
+    assert report.contains("  Look: 4 tokens [base first, then listed forms]; Looked, looks\n\nAssigned")
+    let graduated = history("{\"version\":4,\"words\":{\"Look\":{\"card\":$card,\"recall_seconds\":[1]}}}", mappings)?
+    let after = analyze(graduated, analysis_tokens(["look","looks","looks"]), 1, 60.0)?
+    assert after.contains("learned coverage: 1/3 (33.3%)")
+    assert after.contains("looks: 2 tokens [independent form]; looks")
+    assert after.contains("recall data: 3\nSpeed comparison needs")
+}
+
+test "analysis measures current recall independently of graduation, baseline and limit" {
+    let data = read_csv("word,chord,alt1\ncat,ct,cats\nÉté,et,\n")?
+    let mappings = practice_mappings(data.entries, "standard", [["c","t"]])
+    let card = r#"{"card_id":1,"state":1,"step":0,"difficulty":2,"stability":1,"due":"2024-02-29T00:00:00Z","last_review":null}"#
+    let review = std.text.replace(card, "\"state\":1", "\"state\":2")
+    let .Some(cats) = mappings.lookup("cats") else { fail Invalid { message: "Missing test mapping" } }
+    let .Some(summer) = mappings.lookup("Été") else { fail Invalid { message: "Missing test mapping" } }
+    let changed = "\"cat\":{\"card\":$review,\"mapping\":\"old\",\"recall_seconds\":[2]}"
+    let current = "\"cats\":{\"card\":$card,\"mapping\":\"${cats.hash}\",\"recall_seconds\":[true,0,1.2,\"1\",-1,NaN,Infinity]}"
+    let even = "\"Été\":{\"card\":$review,\"mapping\":\"${summer.hash}\",\"recall_seconds\":[1,0.6]}"
+    let view = history("{\"version\":4,\"words\":{$changed,$current,$even}}", mappings)?
+    let tokens = analysis_tokens(["été","cat","cats","cats"])
+    let report = analyze(view, tokens, 20, 60.0)?
+    assert report.contains("learned coverage: 1/4 (25.0%)")
+    assert report.contains("cat: 3 tokens [base first, then listed forms]; cat, cats")
+    assert report.contains("cats: recall 1.20s (n=1), baseline 1.00s; -0.40s over 2 tokens (slower than baseline)\n  Été: recall 0.80s (n=2), baseline 0.80s; +0.00s")
+    let limited = analyze(view, tokens, 1, 60.0)?
+    assert limited.contains("cats: recall") && !limited.contains("Été: recall")
+    assert analyze(view, tokens, 1, 0.0)?.contains("recall data: 1\nSpeed comparison needs")
+}
+
+test "analysis excludes nonwords and empty keys" {
+    let view = history(r#"{"version":4}"#, Map.new<str,Mapping>())?
+    let tokens = analysis_tokens([""])
+    tokens.push(DocumentToken { display: "!", word: false, key: "!", paragraph: 0 })
+    let report = analyze(view, tokens, 20, 0.0)?
+    assert report.contains("Word tokens: 0; unique words: 0\nAssigned coverage: 0/0 (0.0%)")
+    assert report.contains("Frequent uncovered words:\n  None\n\nAvailable but unlearned:\n  None")
+    assert report.contains("benefit):\n  None\n\nAssigned tokens without current unassisted recall data: 0")
+}
+
+test "analysis rejects zero limit and invalid baselines" {
+    let view = history(r#"{"version":4}"#, Map.new<str,Mapping>())?
+    let rejected = try {
+        let _ = analyze(view, [], 0, 0.0)?
+        false
+    } catch { Invalid { .. } => true }
+    assert rejected
+    for baseline in [std.f64.INFINITY, -1.0] {
+        let invalid = try {
+            let _ = analyze(view, [], 20, baseline)?
+            false
+        } catch { Invalid { .. } => true }
+        assert invalid
+    }
+}
+
+priv fn analysis_recall_fixture(sample: str) -> History fails { Invalid, csv.Error, std.Malformed, std.json.Bad } {
+    let data = read_csv("word,chord\ncat,ct\n")?
+    let mappings = practice_mappings(data.entries, "standard", [["c","t"]])
+    let .Some(cat) = mappings.lookup("cat") else { fail Invalid { message: "Missing test mapping" } }
+    let card = r#"{"card_id":1,"state":1,"step":0,"difficulty":2,"stability":1,"due":"2024-02-29T00:00:00Z","last_review":null}"#
+    let entry = "{\"card\":$card,\"mapping\":\"${cat.hash}\",\"recall_seconds\":[$sample]}"
+    history("{\"version\":4,\"words\":{\"cat\":$entry}}", mappings)?
+}
+
+test "analysis rejects overflow in baseline seconds and accumulated savings" {
+    let tokens = analysis_tokens(["cat","cat"])
+    let ordinary = analysis_recall_fixture("1.2")?
+    let seconds = try {
+        let _ = analyze(ordinary, tokens, 1, 1e-307)?
+        ""
+    } catch { Invalid { message } => message.clone() }
+    assert seconds.contains("Baseline seconds out of range")
+    let huge = analysis_recall_fixture("1e308")?
+    let savings = try {
+        let _ = analyze(huge, tokens, 1, 60.0)?
+        ""
+    } catch { Invalid { message } => message.clone() }
+    assert savings.contains("Estimated savings out of range")
+}
+
+test "analysis retains positive savings at very high finite WPM" {
+    let view = analysis_recall_fixture("1e-307")?
+    let report = analyze(view, analysis_tokens(["cat"]), 1, 1e308)?
+    assert report.contains("+0.00s over 1 tokens (potential saving)")
+}

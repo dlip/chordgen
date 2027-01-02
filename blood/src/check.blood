@@ -1,0 +1,252 @@
+namespace chordgen
+
+priv struct Finding {
+    severity: str
+    code: str
+    message: str
+    examples: Vec<str>
+    count: u64 = 0
+}
+
+priv struct CheckReport {
+    findings: Vec<Finding>
+    summary: Vec<str>
+    limit: u64
+}
+
+priv fn finding(mut report: CheckReport, severity: str, code: str, message: str, example: str) {
+    let i = 0u64
+    while i < report.findings.len() {
+        if report.findings[i].code == code && report.findings[i].severity == severity { break }
+        i += 1
+    }
+    if i == report.findings.len() {
+        report.findings.push(Finding { severity: severity.clone(), code: code.clone(), message: message.clone(), examples: [] })
+    }
+    if !example.is_empty() {
+        report.findings[i].count += 1
+        if report.findings[i].count <= report.limit { report.findings[i].examples.push(example.clone()) }
+    }
+}
+
+priv fn has_space(value: str) -> bool {
+    for ch in value.chars() {
+        if practice_space(ch) { return true }
+    }
+    false
+}
+
+priv struct Labels {
+    indexes: Map<str,u64>
+    groups: Vec<Vec<str>>
+}
+
+priv fn labels() -> Labels { Labels { indexes: Map.new<str,u64>(), groups: [] } }
+
+priv fn record_label(mut list: Labels, key: str, label: str) {
+    let index = list.indexes.lookup(key) ?? list.groups.len()
+    if index == list.groups.len() {
+        list.indexes.insert(key.clone(), index)
+        list.groups.push([])
+    }
+    list.groups[index].push(label.clone())
+}
+
+priv fn check_rows(entries: [Entry], mut report: CheckReport) -> bool {
+    let words = labels()
+    let chords = labels()
+    let valid = true
+    for i in 0..entries.len() {
+        let row = entries[i]
+        let label = "record ${i+1}: ${prompt(row.word)} (${prompt(row.chord)})"
+        if !row.pinned.is_empty() && row.pinned != "true" && row.pinned != "false" {
+            valid = false
+            finding(mut report, "error", "pinned.invalid", "Pinned cells must be true, false, or empty.", "$label: ${prompt(row.pinned)}")
+        }
+        if row.word.is_empty() || has_space(row.word) {
+            valid = false
+            finding(mut report, "error", "word.invalid", "Word cells must contain a nonempty word without whitespace.", label)
+        }
+        record_label(mut words, practice_key(row.word), label)
+        if row.chord.is_empty() { continue }
+        let keys = characters(row.chord)
+        keys.sort()
+        for k in 1..keys.len() {
+            if keys[k] == keys[k-1] {
+                finding(mut report, "error", "chord.repeated-key", "An assigned chord repeats a key.", label)
+                break
+            }
+        }
+        if row.chord.contains("_") || has_space(row.chord) {
+            finding(mut report, "error", "chord.placeholder", "Assigned chords cannot contain placeholders or whitespace.", label)
+        }
+        record_label(mut chords, std.text.join(keys, ""), label)
+    }
+    for group in words.groups {
+        if group.len() > 1 {
+            finding(mut report, "error", "word.duplicate", "Case-insensitive duplicate primary words; keep one authoritative row.", std.text.join(group, "; "))
+        }
+    }
+    for group in chords.groups {
+        if group.len() > 1 {
+            finding(mut report, "error", "chord.duplicate", "Assigned physical key sets collide, regardless of letter order.", std.text.join(group, "; "))
+        }
+    }
+    valid
+}
+
+priv fn check_alts(entries: [Entry], mappings: Map<str,Mapping>, mut report: CheckReport) {
+    let owners = labels()
+    for i in 0..entries.len() {
+        let row = entries[i]
+        if row.chord.is_empty() || row.category == "contraction" { continue }
+        for j in 0..3 {
+            let raw = row.alts[j]
+            let trimmed = trim_form(raw)
+            if trimmed.is_empty() { continue }
+            let key = practice_key(trimmed)
+            let label = "record ${i+1}: ${prompt(row.word)} + alt${j+1} -> ${prompt(raw)}"
+            if raw != trimmed {
+                finding(mut report, "warning", "alt.whitespace", "Leading/trailing alt whitespace makes emitted text differ from practice lookup.", label)
+            }
+            if key == practice_key(row.word) {
+                finding(mut report, "warning", "alt.self", "Alt duplicates its own primary word; practice uses the primary.", label)
+                continue
+            }
+            record_label(mut owners, key, label)
+        }
+    }
+    let chosen = Map.new<str,str>()
+    for word in mappings.keys_view() {
+        if mappings.lookup(word) is .Some(m) { chosen.insert(m.lower.clone(), word.clone()) }
+    }
+    for key in owners.indexes.keys_view() {
+        let .Some(index) = owners.indexes.lookup(key) else { continue }
+        let group = owners.groups[index]
+        let .Some(m) = mappings.lookup(chosen.lookup(key) ?? "") else { continue }
+        if group.len() == 1 && m.slot != 0 { continue }
+        let hint = if m.slot == 0 { m.chord.clone() } else { "${m.chord}${m.slot}" }
+        let example = std.text.join(group, "; ")
+        example.push("; practice uses ${prompt(m.base)} ($hint)")
+        if group.len() > 1 {
+            finding(mut report, "warning", "alt.shared", "Multiple active alt slots emit the same form.", example)
+        }
+        if m.slot == 0 {
+            finding(mut report, "warning", "alt.shadowed", "An assigned primary shadows an alt in practice.", example)
+        }
+    }
+}
+
+priv fn dictionary_summary(entries: [Entry], mappings: Map<str,Mapping>, mut report: CheckReport) {
+    let primary = 0u64
+    for word in mappings.keys_view() {
+        if mappings.lookup(word) is .Some(m) {
+            if m.slot == 0 { primary += 1 }
+        }
+    }
+    let lengths = Map.new<u64,u64>()
+    let assigned = 0u64
+    for i in 0..entries.len() {
+        let row = entries[i]
+        if row.chord.is_empty() { continue }
+        assigned += 1
+        let n = characters(row.chord).len()
+        lengths.insert(n, (lengths.lookup(n) ?? 0) + 1)
+        if n >= 4 {
+            finding(mut report, "info", "comfort.long", "Four or more letter keys; inspect comfort before learning.",
+                "record ${i+1}: ${prompt(row.word)} (${row.chord})")
+        }
+    }
+    report.summary.push("Dictionary: ${entries.len()} rows, $assigned assigned; practice: $primary primary, ${mappings.len()-primary} alt")
+    let sizes = lengths.keys()
+    sizes.sort()
+    let parts = Vec.new<str>()
+    for n in sizes { parts.push("$n: ${lengths.lookup(n) ?? 0}") }
+    if parts.is_empty() { parts.push("none") }
+    let counts = std.text.join(parts, ", ")
+    report.summary.push("Letter-key chord lengths (excluding trigger/modifiers): $counts")
+}
+
+priv fn check_config(path: str, mut report: CheckReport) -> Option<Settings> needs { std.sys.Fs } {
+    let reason = try {
+        let text = std.sys.Fs.read_text(path)?
+        let doc = yaml.parse(text)?
+        if doc.root_id() is .Some(root) {
+            if doc.get(root, "train").is_some() && !doc.get(root, "learn").is_some() {
+                finding(mut report, "info", "config.legacy", "Legacy train settings interpreted as learn; file unchanged.", "")
+            }
+        }
+        return .Some(diagnostic_settings(text)?)
+    } catch {
+        Invalid { message } => message,
+        std.sys.IoError { kind, .. } => "I/O error ($kind)",
+        yaml.Error { line, col, .. } => "Invalid YAML at $line:$col",
+        std.Malformed { .. } => "Invalid UTF-8",
+        std.json.Bad { .. } => "Invalid defaults",
+    }
+    finding(mut report, "error", "config.invalid", "Cannot read or validate configuration.", "$path: $reason")
+    .None
+}
+
+priv fn inspect_dictionary(cfg: Settings, entries: [Entry], path: str, mut report: CheckReport) needs { std.sys.Fs } {
+    let valid = check_rows(entries, mut report)
+    let mappings = Map.new<str,Mapping>()
+    if valid {
+        // Physical rows determine identity, even for an all-placeholder layout.
+        let lines = try { layout_lines(cfg)? } catch { std.json.Bad { .. } => { Vec.new<str>() } }
+        let rows = Vec.new<Vec<str>>()
+        for line in lines { rows.push(characters(line)) }
+        mappings = practice_mappings(entries, cfg.value("keyboard.type"), rows)
+    }
+    dictionary_summary(entries, mappings, mut report)
+    let resolved = check_layout(cfg, entries, mut report)
+    if valid {
+        check_alts(entries, mappings, mut report)
+        check_exports(cfg, entries, mappings, mut report)
+    } else {
+        report.summary.push("Practice and export coverage unavailable: invalid word cells.")
+    }
+    check_progress(path, mappings, valid && resolved, mut report)
+}
+
+priv fn format_group(mut text: str, report: CheckReport, severity: str, title: str) -> bool {
+    let count = 0u64
+    for f in report.findings {
+        if f.severity == severity { count += 1 }
+    }
+    text.push("\n$title: $count diagnostic groups\n")
+    for f in report.findings {
+        if f.severity != severity { continue }
+        text.push("  [${f.code}] ${f.message}\n")
+        for example in f.examples { text.push("    $example\n") }
+        if f.count > report.limit {
+            text.push("    ... ${f.count-report.limit} more (${f.count} total)\n")
+        }
+    }
+    count != 0
+}
+
+priv fn check_command(args: Args, home: str) -> bool needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let report = CheckReport { findings: [], summary: [], limit: args.limit }
+    let path = "$home/.config/chordgen/progress.json"
+    let inspected = false
+    if check_config(expand(args.config, home), mut report) is .Some(cfg) {
+        if check_csv(expand(cfg.value("file"), home), mut report) is .Some(data) {
+            inspect_dictionary(cfg, data.entries, path, mut report)
+            inspected = true
+        }
+    }
+    if !inspected {
+        report.summary.push("Dictionary, layout, and export analysis unavailable: input validation failed.")
+        check_progress(path, Map.new<str,Mapping>(), false, mut report)
+    }
+    report.findings.sort_by { a, b => a.code.cmp(b.code) }
+    let text = "Chordgen health check\n"
+    for line in report.summary { text.push("$line\n") }
+    let errors = format_group(mut text, report, "error", "Errors")
+    let _ = format_group(mut text, report, "warning", "Warnings")
+    let _ = format_group(mut text, report, "info", "Information")
+    text.push("\nRead-only: no files changed. Export selection is not a firmware compilation/deployment check.\n")
+    std.sys.Stdio.write_out(text)?
+    errors
+}

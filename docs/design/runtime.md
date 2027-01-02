@@ -24,12 +24,16 @@ Run `uv run chordgen schema` from the repository root with a valid disposable co
 The generator renders the model's JSON schema, substitutes `~/` for ordinary `/home/USER/` and `/Users/USER/` prefixes and formats nonempty object defaults or lists containing objects as YAML.
 Other home paths can leak into scalar defaults, so inspect the result before sharing it.
 
-Run `uv run blood/tables.py` from the root when generation defaults, layouts, forms or overrides change.
+Run `uv run blood/tables.py` from the root when configuration defaults, layouts, forms or overrides change.
 The [checked-in tables](https://github.com/dlip/chordgen/blob/7dc193d09bddf1f7d2f30aab2eca5c1b5e4004d8/blood/src/tables.blood) contain reusable JSON literals in functions named `<name>_data`.
 The `defaults` object omits the home-dependent file path.
 `layouts`, `fingers`, `bans`, `switches` and `directions` provide keyboard data.
 `forms`, `verb_overrides`, `non_pluralizable`, `non_pluralizable_suffixes`, `analytic`, `pronouns`, `numbers` and `modals` provide Chordgen's English policy.
 The standalone build consumes these directly.
+Native command defaults also include the remaining sections of the Python config model, including all exporter settings, practice settings and theme.
+Home-relative paths use portable placeholders without embedding the build user's directory.
+The build uses checked-in, reproducible data, so invoking a command never runs the generator.
+The frozen comparison suite checks those defaults against a fresh Python config in a disposable home.
 The [English library](https://github.com/dlip/chordgen/tree/7dc193d09bddf1f7d2f30aab2eca5c1b5e4004d8/blood/pattern-en) maintains grammar and the ordered verb lexicon separately.
 
 ## Native installation

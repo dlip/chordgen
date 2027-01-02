@@ -24,10 +24,22 @@ Successful commands return 0.
 
 Both `add` and `drill` concatenate positional words with whitespace-split `-f/--words-file` contents and abort on a missing file.
 All three report limits require at least one entry.
-The standalone executable accepts only `chordgen-blood [-c PATH] gen [--dry-run] [--preserve-learned] [--yes|-y]`.
-Its options can occur on either side of `gen`.
-An empty argument list or `-h` or `--help` prints native usage and succeeds.
-Otherwise it requires HOME, a config and exactly one `gen`.
+
+### Standalone commands
+
+`chordgen-blood [-c PATH] COMMAND [ARGS...]` dispatches one command in process.
+The executable contains its command handlers and dependencies and runs with no Python interpreter, separate helper commands or installed data packs.
+Root help lists every available command and its purpose.
+Each registered command supplies its name, usage, options and handler to the same dispatcher.
+Available commands use the arguments and defaults in the table above, including short aliases.
+The existing `gen` handler retains its scoring, preview, confirmation, learned protection and paired save behavior.
+`schema` remains a Python developer command.
+No arguments, `-h` or `--help` show usage and succeed without reading HOME, loading files, downloading data or taking terminal control.
+Help with a command name shows its flags, defaults and destinations.
+Reject unknown commands, unrelated flags, missing option values and unexpected positional arguments before any side effects.
+Accept `-c` and `--config` before or after the command and preserve existing option ordering for `gen`, including `chordgen-blood -y gen --preserve-learned`.
+After `--`, interpret remaining arguments as positional values even when they begin with a dash.
+Execution requires HOME and an existing selected config, except when setup creates the default config.
 Handled native argument, I/O, decoding, validation and rejection errors go to stderr with status 1.
 Extreme numerical inputs can [abort the native solver](generation.md#observed-limitations).
 
@@ -40,6 +52,8 @@ Relative paths resolve from the process working directory.
 Python expands user paths for file fields and writes paths under home with a leading `~/`.
 Blood expands a leading `~/` in config and dictionary paths.
 Use a disposable HOME and explicit scratch destinations when exercising the commands.
+
+### Python settings and write-back
 
 Python validates the whole YAML mapping against the [schema](../schema.md) and fills missing settings.
 Both Python loaders treat an empty document or explicit YAML `null` as defaults.
@@ -57,9 +71,25 @@ This can discard comments and unrecognized keys even if the command later fails.
 The three practice apps also save theme changes when the choice differs.
 `gen` and `analyze` suppress config write-back, though validating an explicit dictionary path can create its parent.
 `check` and `difficult` use a separate read-only loader that suppresses that directory creation and validates input structure.
-Blood reads only the `gen` section over embedded defaults and never rewrites YAML.
-It checks mapping, sequence and scalar shapes, file path, replacement characters, supported alt forms, layout and numeric options as consumed.
-A config accepted by one implementation can fail in the other.
+
+### Native settings and paths
+
+Blood loads a YAML mapping over embedded [schema defaults](../schema.md), tracking explicit fields separately from defaults.
+An empty document uses defaults and a scalar or sequence root is invalid.
+Overlay nested settings by field, replacing a supplied sequence or key translation map as a whole, including an empty one.
+Interpret legacy `train` as `learn` when `learn` is absent.
+Resolve home-relative defaults at invocation time, even when the config lives elsewhere.
+For example, from `/work`, `-c profiles/a.yaml` with `gen.file: words.csv` selects `/work/words.csv` and the usual home progress file.
+
+Validate the sections a command consumes before using them.
+`gen` continues to validate generation settings independently of output and practice settings.
+The diagnostic commands `check` and `difficult` validate the full config and report input errors without creating directories.
+Loading, previewing, exporting and inspecting never rewrite YAML to expand defaults or migrate legacy names.
+Only initial setup and an explicit theme change write configuration.
+All commands share the same path resolution, dictionary representation and layout data.
+Native writes to an individual dictionary, config or practice file stage a private sibling and replace the resolved destination only after a successful write, preserving existing permissions and symlinks.
+Failures name the affected path and leave the prior file intact before replacement.
+The [paired generation save](#save-failures) additionally coordinates CSV and progress.
 
 ## Dictionary contract
 
@@ -91,7 +121,8 @@ Debug off drops any stale `debug` column.
 Debug on places it last in Blood, while Python keeps an existing debug column in its relative position among extras or appends it if missing.
 Both generators reject a dictionary with no data.
 Python generation uses a permissive dictionary reader and assumes valid rows.
-Blood skips a UTF-8 BOM, enforces strict quotes, requires a unique header with `word`, rejects surplus fields and fills missing cells with empty strings.
+Blood skips a UTF-8 BOM, enforces strict quotes, requires a unique header with `word`, and [checks record width](exports.md#standalone-check) before decoding cells.
+A missing optional column can use its default. A missing or surplus cell in a record is an error.
 Use [check](exports.md) before generation for stricter validation, including case-insensitive primary uniqueness.
 For duplicate primary spellings Python's prior-row lookup uses the last lowercased match, while Blood compares changes by position.
 

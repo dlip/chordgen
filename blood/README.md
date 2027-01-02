@@ -8,7 +8,7 @@ executable. On a 2,000-word dictionary it finished in **48.8 ms**, about
 ## Build and run
 
 Run these commands from the `blood/` directory. The first build fetches the
-CSV, YAML, and regex packages pinned in [package.lock](package.lock).
+dependencies pinned in [package.lock](package.lock).
 
 ```sh
 blood build --release -o chordgen-blood
@@ -34,9 +34,31 @@ If the progress rename fails, it restores the original CSV. If restoration
 also fails, the error names the recovery copy. A crash between renames can
 still interrupt the update.
 
-This port covers `gen` only. Use the Python CLI for `setup`, `output`, and
-other commands. See the [generation guide](../docs/commands/gen.md) for
+Run `chordgen-blood analyze novel.epub --limit 10` to see
+[coverage and learning suggestions](../docs/commands/analyze.md) for a
+local text. Add `--baseline-wpm 60` to compare measured recall times with
+typing at 60 WPM. The report leaves your progress and reading position intact.
+
+Run `chordgen-blood difficult --limit 10` for a read-only report of
+[lapses and recall times](../docs/commands/difficult.md). It uses the
+same dictionary and progress paths as generation.
+
+Run [`./chordgen-blood check --limit 10`](../docs/commands/check.md) to inspect
+the saved dictionary, layout, export bindings and learning progress without
+writing files. Errors return status 1. The limit caps examples per group.
+
+Run `./chordgen-blood output` to export the saved dictionary in the
+[configured formats](../docs/commands/output.md). It leaves progress alone.
+Use the Python CLI for practice. See the [generation guide](../docs/commands/gen.md) for
 configuration and assignment behavior.
+
+## Create a dictionary
+
+Run `chordgen-blood setup` to create a default config and seed the dictionary
+from SUBTLEX-US. For British English, use `chordgen-blood setup --source subtlex-uk`.
+Both commands reuse [cached archives](../docs/commands/setup.md) offline.
+An existing dictionary is kept unless you pass `--force`. Back up hand edits
+before replacing it. Run `gen` separately to assign chords.
 
 ## Performance
 

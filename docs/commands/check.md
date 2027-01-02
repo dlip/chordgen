@@ -12,6 +12,25 @@ repair the CSV, bind or reset progress, create output files, or load firmware
 source. It reads the selected config, its dictionary CSV, and the usual
 `~/.config/chordgen/progress.json`.
 
+## Standalone Blood CLI
+
+Run `chordgen-blood check` or `chordgen-blood -c profile.yaml check --limit 5`
+without Python. The command prints the report to stdout and exits with status
+1 for errors, including a missing or nonpositive limit value. Warnings alone
+succeed. The limit applies separately to examples in each group.
+
+Use an empty document or `{}` for default settings. The standalone CLI
+rejects a scalar YAML root such as `null` and bare quotes inside unquoted
+CSV cells, even where Python accepts them. As with `difficult`, expand YAML
+merge keys (`<<`) before checking. Save the CSV as UTF-8 without
+a byte order mark so the first header matches exactly.
+
+Each CSV field can contain up to 131,072 characters. Every standalone
+command requires one cell per header, including empty trailing cells.
+A short or long record prevents coverage analysis because skipping it
+could change which rows an export selects. The checker still inspects saved
+progress. It can check bindings even when the output directory is missing.
+
 ## Reading the report
 
 - **Errors** identify invalid inputs, ambiguous physical mappings, or unusable

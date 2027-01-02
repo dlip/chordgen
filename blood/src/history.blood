@@ -1,0 +1,450 @@
+namespace chordgen
+
+@derive(Copy, Eq)
+enum Identity { InvalidCard, Unavailable, Legacy, Changed, Current }
+
+struct HistoryEntry {
+    raw: std.json.Value
+    identity: Identity
+    state: u64
+    error: str
+}
+
+struct History {
+    source: str
+    mappings: Map<str,Mapping>
+    entries: Map<str,HistoryEntry>
+}
+
+priv fn HistoryEntry.learned(entry: HistoryEntry) -> bool {
+    entry.state == 2 && (entry.identity == .Current || entry.identity == .Legacy)
+}
+
+priv fn field(obj: std.json.Value, key: str) -> std.json.Value {
+    if obj.get_view(key) is .Some(value) { return value.to_owned() }
+    .Null
+}
+
+priv fn calendar_date(text: str) -> bool {
+    if text.starts_with("0000") { return false }
+    try {
+        let _ = std.time.parse_date(text)?
+        true
+    } catch { std.Malformed { .. } => false }
+}
+
+priv fn iso_week(date: str) -> bool {
+    if date.len() != 10 || date[4..6] != "-W" || date.byte(8) != '-' { return false }
+    let year = date[0..4].clone()
+    if !std.text.is_ascii_digit(date.byte(6)) || !std.text.is_ascii_digit(date.byte(7)) { return false }
+    let week = std.num.parse_u64(date[6..8]) ?? 0
+    if week == 0 || week > 53 || date.byte(9) < '1' || date.byte(9) > '7' { return false }
+    if !calendar_date("$year-01-01") { return false }
+    // The final representable date, 9999-12-31, is a Friday.
+    if year == "9999" && week == 52 && date.byte(9) > '5' { return false }
+    // Week 53 exists exactly when either end of the calendar year is Thursday.
+    if week != 53 { return true }
+    for suffix in ["01-01", "12-31"] {
+        let day = try { std.time.parse_date("$year-$suffix")? } catch { std.Malformed { .. } => { return false } }
+        if std.time.weekday_short(std.time.weekday(day)) == "Thu" { return true }
+    }
+    false
+}
+
+// datetime.fromisoformat allows basic or extended clock fields and a
+// fractional suffix at any precision. Offsets are bounded by total seconds.
+priv fn clock_fields(raw: str, offset: bool) -> bool {
+    let parts = std.text.replace(raw, ",", ".").split(".")
+    if parts.is_empty() || parts.len() > 2 { return false }
+    if parts.len() == 2 {
+        if parts[1].is_empty() { return false }
+        for k in 0..parts[1].len() {
+            if !std.text.is_ascii_digit(parts[1].byte(k)) { return false }
+        }
+    }
+    let digits = parts[0]
+    let fields = [0u64, 0u64, 0u64]
+    let separated = digits.contains(":")
+    let i = 0u64
+    for j in 0..3 {
+        if j != 0 && separated {
+            if digits.byte(i) != ':' { return false }
+            i += 1
+        }
+        if i + 2 > digits.len() { return false }
+        let a = digits.byte(i)
+        let b = digits.byte(i+1)
+        if !std.text.is_ascii_digit(a) || !std.text.is_ascii_digit(b) { return false }
+        fields[j] = (a.to_u64()-48) * 10 + b.to_u64()-48
+        i += 2
+        if i == digits.len() { break }
+    }
+    // Basic time also accepts an undelimited fraction after HHMMSS.
+    if i != digits.len() {
+        if separated || parts.len() != 1 || digits.len() < 8 { return false }
+        for k in i..digits.len() {
+            if !std.text.is_ascii_digit(digits.byte(k)) { return false }
+        }
+    }
+    if offset { return fields[0]*3600 + fields[1]*60 + fields[2] < 86400 }
+    fields[0] < 24 && fields[1] < 60 && fields[2] < 60
+}
+
+// The existing history reader requires canonical offsets. Check follows
+// datetime.fromisoformat, which normalizes overflow within a day.
+priv fn card_date(value: std.json.Value) -> bool {
+    decoded_date(value, false)
+}
+
+// Python accepts one final digit after a complete clock component
+// immediately before a time zone. Without a zone the digit is invalid.
+priv fn zoned_clock(raw: str) -> bool {
+    let n = raw.len()
+    let short = if raw.contains(":") { n == 6 || n == 9 } else { n == 3 || n == 5 || n == 7 }
+    if short &&
+        std.text.is_ascii_digit(raw.byte(n-1)) && !raw.contains(".") && !raw.contains(",") {
+        return clock_fields(raw[..n-1], false)
+    }
+    clock_fields(raw, false)
+}
+
+priv fn decoded_date(value: std.json.Value, normalize_offset: bool) -> bool {
+    let .Some(text) = value.as_str() else { return false }
+    if text.len() < 7 { return false }
+    let extended = text.byte(4) == '-'
+    let week = text.byte(if extended { 5 } else { 4 }) == 'W'
+    let end = if extended { 10u64 } else { 8u64 }
+    if week {
+        let start = if extended { 6u64 } else { 5u64 }
+        end = start + 2
+        if text.len() < end || !text.is_char_boundary(end) || !std.text.is_ascii(text[0..end]) { return false }
+        let day = "1"
+        // A hyphen can introduce either the weekday or a two-digit hour.
+        let hour = text.len() >= end+3 && std.text.is_ascii_digit(text.byte(end+2))
+        if extended && !hour && text.len() >= end+2 && text.byte(end) == '-' && std.text.is_ascii_digit(text.byte(end+1)) {
+            day = text[end+1..end+2].clone()
+            end += 2
+        } else if !extended && text.len() > end && std.text.is_ascii_digit(text.byte(end)) {
+            let stop = end
+            while stop < text.len() && std.text.is_ascii_digit(text.byte(stop)) { stop += 1 }
+            if stop == end+1 || (stop-end) % 2 == 0 {
+                day = text[end..end+1].clone()
+                end += 1
+            }
+        }
+        if !iso_week("${text[0..4]}-W${text[start..start+2]}-$day") { return false }
+    } else {
+        if text.len() < end || !text.is_char_boundary(end) || !std.text.is_ascii(text[0..end]) { return false }
+        let date = if extended { text[0..10].clone() } else { "${text[0..4]}-${text[4..6]}-${text[6..8]}" }
+        if !calendar_date(date) { return false }
+    }
+    if text.len() == end { return true }
+    // Exactly one Unicode character separates date and clock.
+    end += 1
+    while end < text.len() && !text.is_char_boundary(end) { end += 1 }
+    let body = text[end..].clone()
+    if body.is_empty() || !std.text.is_ascii(body) { return false }
+    for i in 0..body.len() {
+        let ch = body.byte(i)
+        if ch == 'Z' { return i+1 == body.len() && zoned_clock(body[0..i]) }
+        if ch == '+' || ch == '-' { return zoned_clock(body[0..i]) && clock_fields(body[i+1..], normalize_offset) }
+    }
+    clock_fields(body, false)
+}
+
+// Python int and float accept Unicode decimal digits and separators
+// between digits, but never adjacent to signs or decimal points.
+priv fn card_digits(raw: str) -> str {
+    let text = trim_form(raw)
+    let result = ""
+    for digit in characters(text) {
+        let n = key_effort(digit)
+        if n >= 0 { result.push("$n") } else { result.push(digit) }
+    }
+    for i in 0..result.len() {
+        if result.byte(i) != '_' { continue }
+        if i == 0 || i+1 == result.len() || !std.text.is_ascii_digit(result.byte(i-1)) ||
+            !std.text.is_ascii_digit(result.byte(i+1)) { return "" }
+    }
+    result.replace("_", "")
+}
+
+priv fn card_number(value: std.json.Value) -> Option<i64> {
+    if value.is_bool() { return .Some(if value.as_bool() ?? false { 1i64 } else { 0i64 }) }
+    if value.is_number() {
+        if value.as_i64() is .Some(n) { return .Some(n) }
+        if value.as_f64() is .Some(n) {
+            if n >= -9007199254740991.0 && n <= 9007199254740991.0 {
+                return .Some(n.to_i64())
+            }
+        }
+        return .None
+    }
+    let .Some(text) = value.as_str() else { return .None }
+    let digits = card_digits(text)
+    let sign = if digits.starts_with("-") || digits.starts_with("+") { 1u64 } else { 0u64 }
+    if digits.len() > 4300 + sign { return .None }
+    try { .Some(std.num.parse_i64(digits)?) } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+}
+
+// FSRS treats falsey optional fields as absent before decoding them.
+priv fn absent_card_field(value: std.json.Value) -> bool {
+    if value.is_bool() { return !(value.as_bool() ?? false) }
+    if value.is_number() { return value.as_f64() == .Some(0.0) }
+    if value.is_array() || value.is_object() { return value.len() == 0 }
+    value.is_null() || value.as_str() == .Some("")
+}
+
+// Check only validates counters. Difficult also needs to represent them
+// numerically for ranking, so it retains the native unsigned bound.
+priv fn valid_counter(n: std.json.Value, inspecting: bool) -> bool {
+    if n.as_u64().is_some() { return true }
+    if !inspecting || !n.is_number() { return false }
+    let raw = n.encode()
+    if raw == "-0" { return true }
+    for i in 0..raw.len() {
+        if !std.text.is_ascii_digit(raw.byte(i)) { return false }
+    }
+    true
+}
+
+// Card IDs are validated but never used for arithmetic. An integer
+// outside machine range can still be decoded by the reference reader.
+priv fn valid_card_id(id: std.json.Value) -> bool {
+    if id.is_bool() { return true }
+    if id.as_f64() is .Some(number) {
+        if std.f64.is_finite(number) { return true }
+    }
+    let digits = if id.is_number() { id.encode() } else { card_digits(id.as_str() ?? "") }
+    let start = if digits.starts_with("+") || digits.starts_with("-") { 1u64 } else { 0u64 }
+    if digits.len() <= start || digits.len()-start > 4300 { return false }
+    for i in start..digits.len() {
+        if !std.text.is_ascii_digit(digits.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn card_error(entry: std.json.Value, inspecting: bool) -> str {
+    let card = field(entry, "card")
+    if !card.is_object() { return "missing card object" }
+    let mapping = field(entry, "mapping")
+    if !mapping.is_null() && !mapping.is_str() { return "mapping identity must be a string" }
+    for key in ["card_id", "state", "step", "stability", "difficulty", "due", "last_review"] {
+        if !card.get_view(key).is_some() { return prompt(key) }
+    }
+    let id = field(card, "card_id")
+    if !valid_card_id(id) { return "invalid card_id" }
+    let state = card_number(field(card, "state")) ?? 0
+    if state < 1 || state > 3 { return "invalid state" }
+    for key in ["stability", "difficulty"] {
+        let n = field(card, key)
+        if n.is_number() {
+            // FSRS converts JSON integers to floats. Python raises on an
+            // overflowing integer, but accepts an already floating infinity.
+            if n.as_f64() is .Some(value) {
+                if std.f64.is_finite(value) { continue }
+            }
+            let raw = n.encode()
+            if raw.contains(".") || raw.contains("e") || raw.contains("E") { continue }
+            return "int too large to convert to float"
+        }
+        if absent_card_field(n) || n.is_bool() { continue }
+        let .Some(text) = n.as_str() else { return "invalid $key" }
+        try { let _ = std.num.parse_f64(card_digits(text))? } catch {
+            std.Malformed { .. } => { return "invalid $key" },
+        }
+    }
+    let last = field(card, "last_review")
+    let due = field(card, "due")
+    if inspecting {
+        if !decoded_date(due, true) || (!absent_card_field(last) && !decoded_date(last, true)) { return "invalid review date" }
+    } else if !card_date(due) || (!absent_card_field(last) && !card_date(last)) { return "invalid review date" }
+    for key in ["reps", "lapses"] {
+        if entry.get_view(key) is .Some(n) {
+            if !valid_counter(n, inspecting) { return "$key must be a nonnegative integer" }
+        }
+    }
+    for key in ["wpm_ewma", "recall_wpm_ewma"] {
+        let n = field(entry, key)
+        if !n.is_null() && !n.is_number() && !n.is_bool() { return "$key must be numeric or null" }
+    }
+    if entry.get_view("recall_seconds") is .Some(samples) {
+        if !samples.is_array() { return "recall_seconds must be a list" }
+    }
+    ""
+}
+
+// Python's JSON encoder can emit bare NaN and Infinity. For diagnostics
+// only, represent them as out-of-range JSON numbers so the finite sample
+// filter drops them. Leave strings untouched and retain the original source
+// for the strict scheduling loader. Never repair arbitrary malformed JSON.
+priv fn diagnostic_json(text: str) -> std.json.Value fails { std.json.Bad } {
+    try { return std.json.Value.parse(text)? } catch {
+        std.json.Bad { .. } => {
+            if !text.contains("NaN") && !text.contains("Infinity") { return std.json.Value.parse(text)? }
+        },
+    }
+    let out = ""
+    let quoted = false
+    let escaped = false
+    let start = 0u64
+    let i = 0u64
+    while i < text.len() {
+        let ch = text.byte(i)
+        if escaped { escaped = false }
+        else if quoted && ch == '\\' { escaped = true }
+        else if ch == '"' { quoted = !quoted }
+        else if !quoted && (ch == 'N' || ch == 'I' || ch == '-') {
+            let before = if i == 0 { 0u8 } else { text.byte(i-1) }
+            if before == '[' || before == ',' || before == ':' || std.text.is_ascii_space(before) {
+                for token in ["NaN", "Infinity", "-Infinity"] {
+                    if !text[i..].starts_with(token) { continue }
+                    let end = i + token.len()
+                    if end >= text.len() { break }
+                    let after = text.byte(end)
+                    if after == ']' || after == ',' || after == '}' || std.text.is_ascii_space(after) {
+                        out.push(text[start..i])
+                        out.push("1e999")
+                        start = end
+                        i = end - 1
+                    }
+                    break
+                }
+            }
+        }
+        i += 1
+    }
+    out.push(text[start..])
+    std.json.Value.parse(out)?
+}
+
+priv fn history(text: str, mappings: Map<str,Mapping>) -> History fails { Invalid, std.json.Bad } {
+    let root = diagnostic_json(text)?
+    if !history_version(root) { fail Invalid { message: "[progress.version] Unsupported progress version" } }
+    if !valid_daily(root, false) { fail Invalid { message: "[progress.daily] Malformed daily quota state" } }
+    for name in ["speed_samples", "recall_speed_samples"] {
+        if !valid_samples(root, name) { fail Invalid { message: "[progress.samples] Expected list for $name" } }
+    }
+    if !valid_words(root) { fail Invalid { message: "[progress.invalid] Progress words must be a mapping" } }
+    let entries = history_entries(root, mappings, false)?
+    History { source: text.clone(), mappings: mappings.clone(), entries }
+}
+
+priv fn history_version(root: std.json.Value) -> bool {
+    let version = field(root, "version").as_f64() ?? 0.0
+    version == 2.0 || version == 3.0 || version == 4.0
+}
+
+priv fn valid_words(root: std.json.Value) -> bool {
+    if root.get_view("words") is .Some(words) { return words.is_object() }
+    true
+}
+
+priv fn valid_daily(root: std.json.Value, inspecting: bool) -> bool {
+    let daily = field(root, "daily")
+    daily.is_null() || (field(daily, "date").is_str() && valid_counter(field(daily, "new_count"), inspecting) &&
+        valid_counter(field(daily, "review_count"), inspecting))
+}
+
+priv fn valid_samples(root: std.json.Value, name: str) -> bool {
+    if root.get_view(name) is .Some(samples) { return samples.is_array() }
+    true
+}
+
+priv fn history_entries(root: std.json.Value, mappings: Map<str,Mapping>, inspecting: bool) -> Map<str,HistoryEntry> fails { std.json.Bad } {
+    let entries = Map.new<str,HistoryEntry>()
+    if root.get_view("words") is .Some(words) {
+        let cards = std.json.decode<Map<str,std.json.Value>>(words.encode())?
+        for word in cards.keys_view() {
+            let .Some(raw) = cards.lookup(word) else { continue }
+            let error = card_error(raw, inspecting)
+            let hash = field(raw, "mapping").as_str() ?? ""
+            let identity = Identity.InvalidCard
+            let state = 0u64
+            if error.is_empty() {
+                state = (card_number(field(field(raw, "card"), "state")) ?? 0).to_u64()
+                identity = .Unavailable
+                if mappings.lookup(word) is .Some(mapping) {
+                    identity = if hash.is_empty() { Identity.Legacy } else if hash == mapping.hash { Identity.Current } else { Identity.Changed }
+                }
+            }
+            entries.insert(word.clone(), HistoryEntry { raw, identity, state, error })
+        }
+    }
+    entries
+}
+
+// Never reconcile or migrate the diagnostic view. Scheduling gets a separate
+// copy of the same bytes only after every saved entry has passed validation.
+priv fn History.for_practice(view: History) -> Progress needs { std.sys.Clock } fails { Invalid, std.json.Bad } {
+    for word in view.entries.keys_view() {
+        let .Some(entry) = view.entries.lookup(word) else { continue }
+        let seen = field(entry.raw, "last_seen_date")
+        let step = field(field(entry.raw, "card"), "step")
+        if entry.identity == .InvalidCard || (!seen.is_null() && !calendar_date(seen.as_str() ?? "")) ||
+            (!step.is_null() && !step.as_u64().is_some()) {
+            fail Invalid { message: "Invalid practice card for $word" }
+        }
+    }
+    let state = progress(view.source)?
+    let daily = state.root.lookup("daily") ?? .Null
+    if !calendar_date(field(daily, "date").as_str() ?? "") { fail Invalid { message: "Invalid daily date" } }
+    state
+}
+
+test "practice retains ordered exact identities and migrates a separate copy" {
+    provide { std.sys.Host } {
+        let data = read_csv("word,chord,frequency,alt1\ncat,ct,7, cats \nCATS,,raw,\nI,i,4,\n")?
+        let mappings = practice_mappings(data.entries, "standard", [["c","t"]])
+        assert mappings.keys() == ["cat", "I", "cats"]
+        assert mappings.contains("cats")
+        if mappings.lookup("cats") is .Some(alt) {
+            assert alt.frequency == "raw" && alt.lower == "cats" && alt.base == "cat"
+            assert alt.slot == 1 && alt.record == 1
+            let card = r#"{"card_id":10,"state":2,"step":null,"difficulty":2,"stability":1,"due":"2024-02-29T00:00:00Z","last_review":null}"#
+            let text = "{\"version\":2,\"custom\":1,\"speed_samples\":[9],\"words\":{\"cats\":{\"card\":$card,\"mapping\":\"${alt.hash}\",\"extra\":5,\"wpm_ewma\":12,\"recall_seconds\":[2]}}}"
+            let view = history(text, mappings)?
+            assert view.entries.contains("cats") && !view.entries.contains("cat")
+            if view.entries.lookup("cats") is .Some(entry) {
+                assert entry.learned() && entry.identity == .Current
+                assert field(entry.raw, "wpm_ewma").as_u64() == .Some(12)
+            }
+            let state = view.for_practice()?
+            assert (state.root.lookup("version") ?? .Null).as_u64() == .Some(4)
+            assert (state.root.lookup("speed_samples") ?? .Null).len() == 0
+            let saved = std.json.Value.parse(save_text(mut state)?)?
+            assert field(saved, "custom").as_u64() == .Some(1)
+            let migrated = field(field(saved, "words"), "cats")
+            assert field(migrated, "extra").as_u64() == .Some(5)
+            assert field(migrated, "recall_seconds").len() == 1
+            assert field(migrated, "wpm_ewma").is_null()
+            assert view.source == text
+        }
+    }
+}
+
+test "unsafe progress cannot start practice" {
+    provide { std.sys.Host } {
+        for text in [r#"{"version":4,"words":{"old":null}}"#, r#"{"version":4,"daily":null}"#,
+                     r#"{"version":3,"daily":{"date":"2025-02-29","new_count":0,"review_count":1}}"#] {
+            let view = history(text, Map.new<str,Mapping>())?
+            let rejected = try {
+                let _ = view.for_practice()?
+                false
+            } catch { Invalid { .. } => true, _ => ? }
+            assert rejected
+        }
+    }
+}
+
+test "ISO week dates and offset seconds are valid FSRS input" {
+    for text in ["2024W011", "2024-W01", "2024-01-02T12:00:00+013030", "2024-01-02T12:00:00+01:30:30.1"] {
+        assert card_date(.Str(text.clone()))
+    }
+    for text in ["2024W531", "2024-W00", "2024-01-02T12:00:00+01:30:99"] {
+        assert !card_date(.Str(text.clone()))
+    }
+}

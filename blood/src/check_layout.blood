@@ -1,0 +1,102 @@
+namespace chordgen
+
+priv fn checked_keyboard(cfg: Settings, lines: [str], mut report: CheckReport) -> Option<Keyboard> {
+    try {
+        // Python attempts integer conversion on every numeric effort symbol.
+        let numeric = std.json.decode<Vec<u64>>(nondecimal_numeric_data())?
+        let kind = cfg.value("keyboard.type")
+        for row in cfg.list("keyboard.$kind.effort_map") {
+            for key in characters(row) {
+                if in_ranges(numeric, key) {
+                    let reason = "invalid literal for int() with base 10: ${prompt(key)}"
+                    finding(mut report, "error", "layout.shape", "Layout/effort geometry cannot construct the configured keyboard.", reason)
+                    return .None
+                }
+            }
+        }
+        let board = build_layout(cfg, lines, true)?
+        .Some(board.keyboard)
+    } catch {
+        Invalid { message } => {
+            if message == "list index out of range" {
+                finding(mut report, "error", "layout.shape", "Layout/effort geometry cannot construct the configured keyboard.", message)
+            } else {
+                finding(mut report, "error", "layout.shape", "Layout/effort dimensions do not fit the configured keyboard geometry.", "")
+            }
+            .None
+        }
+        std.json.Bad { .. } => {
+            finding(mut report, "error", "layout.shape", "Layout/effort geometry cannot construct the configured keyboard.", "")
+            .None
+        }
+    }
+}
+
+priv fn check_layout(cfg: Settings, entries: [Entry], mut report: CheckReport) -> bool {
+    let lines = try { layout_lines(cfg)? } catch { std.json.Bad { .. } => { Vec.new<str>() } }
+    // Keep first occurrence order before the keyboard collapses labels by name.
+    let labels = Set.new<str>()
+    let ordered = Vec.new<str>()
+    let duplicates = Set.new<str>()
+    for line in lines {
+        for key in characters(line) {
+            if key == "_" { continue }
+            if labels.insert(key.clone()) { ordered.push(key.clone()) }
+            else { let _ = duplicates.insert(key.clone()) }
+        }
+    }
+    for key in ordered {
+        if duplicates.contains(key) {
+            finding(mut report, "error", "layout.duplicate", "Layout labels must identify one physical position (excluding _).", prompt(key))
+        }
+    }
+    let keyboard = checked_keyboard(cfg, lines, mut report)
+    let valid = keyboard.is_some() && duplicates.is_empty()
+    if !valid { report.summary.push("Chord comfort analysis unavailable: invalid/ambiguous layout.") }
+    let indices = Map.new<str,u64>()
+    if keyboard is .Some(kb) {
+        for i in 0..kb.keys.len() { indices.insert(kb.keys[i].name.clone(), i) }
+    }
+    for i in 0..entries.len() {
+        let row: view Entry = entries[i]
+        if row.chord.is_empty() { continue }
+        let label = "record ${i+1}: ${prompt(row.word)} (${row.chord})"
+        let missing = Vec.new<str>()
+        let seen = Set.new<str>()
+        let pressed = Vec.new<u64>()
+        for key in characters(row.chord) {
+            if key == " " || !labels.contains(key) {
+                if seen.insert(key.clone()) { missing.push(key.clone()) }
+            } else if valid {
+                if indices.lookup(key) is .Some(index) { pressed.push(index) }
+            }
+        }
+        if !missing.is_empty() {
+            missing.sort()
+            let quoted = Vec.new<str>()
+            for key in missing { quoted.push(prompt(key)) }
+            let list = std.text.join(quoted, ", ")
+            finding(mut report, "error", "chord.missing-key", "Assigned keys are absent from the configured layout; replacements are not reapplied.", "$label: [$list]")
+            continue
+        }
+        if !valid { continue }
+        let .Some(kb) = keyboard else { continue }
+        let scissors = scissor_count(kb, pressed)
+        if violates_constraints(kb, pressed, scissors) {
+            finding(mut report, "warning", "chord.constraints", "Assigned chords violate current generation constraints; inspect intentional manual mappings.", label)
+        }
+        let fingers = Set.new<u64>()
+        let distinct = Set.new<u64>()
+        for index in pressed {
+            let finger = kb.keys[index].finger
+            if finger > 0 && distinct.insert(index) && !fingers.insert(finger) {
+                finding(mut report, "info", "comfort.same-finger", "Multiple letter keys use one modeled finger; try these physically.", label)
+                break
+            }
+        }
+        if scissors > 0 {
+            finding(mut report, "info", "comfort.scissor", "Same-hand top/bottom-row combinations; comfort depends on your hardware.", label)
+        }
+    }
+    valid
+}

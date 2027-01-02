@@ -9,6 +9,19 @@ uv run chordgen analyze ~/writing/notes.md --limit 10
 uv run chordgen analyze ~/books/novel.epub --baseline-wpm 60
 ```
 
+The standalone CLI reads the same dictionary and learning history. For example,
+run `chordgen-blood analyze ~/books/novel.epub --limit 10 --baseline-wpm 60`.
+It accepts UTF-8 text with a `.txt`, `.md` or no extension, plus local EPUB
+files. Extensions are case-insensitive. Markdown markup stays in the text.
+EPUB navigation pages can contribute words. The reader ignores external
+resources and scripts. A missing chapter stops the report and identifies
+the file.
+
+Use a positive integer for `--limit` (default 20 per list) and a finite,
+positive typing speed for `--baseline-wpm`. With no saved progress, the
+standalone report shows dictionary coverage and suggestions. If it finds
+a malformed card, it identifies the entry and stops before printing results.
+
 The command runs locally. It reads the corpus, configured `chords.csv`, and
 learning progress; it does **not** upload text, change your dictionary or
 config, save learning progress, or advance book-resume state.

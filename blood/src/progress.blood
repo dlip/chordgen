@@ -1,6 +1,16 @@
 namespace chordgen
 
-struct Mapping { base: str, hash: str, record: u64, chord: str, slot: u64 }
+struct Mapping {
+    word: str
+    lower: str
+    frequency: str
+    base: str
+    hash: str
+    record: u64
+    chord: str
+    slot: u64
+}
+
 struct Progress {
     root: Map<str,std.json.Value>
     cards: Map<str,Map<str,std.json.Value>>
@@ -15,35 +25,80 @@ priv fn quoted_array(items: [str]) -> str {
     "[$joined]"
 }
 
+// Simple Unicode lowercasing omits the dotted I expansion and contextual
+// final sigma. Both affect primary precedence in Python's str.lower keys.
+priv fn practice_key(word: str) -> str {
+    if !word.contains("Σ") { return std.text.lower(std.text.replace(word, "İ", "i̇")) }
+    let ranges = sigma_context()
+    let chars = Vec.new<std.text.Char>()
+    let context = Vec.new<u64>()
+    for ch in word.chars() {
+        chars.push(ch)
+        let code = ch.to_u64()
+        let end = std.slice.partition_point(ranges, |v: u64| -> bool { v / 4 <= code })
+        context.push(ranges[end-1] % 4)
+    }
+    let key = ""
+    let preceded = false
+    for i in 0..chars.len() {
+        let ch = chars[i]
+        if ch == 304 {
+            key.push("i̇")
+        } else if ch == 931 && preceded {
+            let next = i + 1
+            while next < chars.len() && context[next] == 2 { next += 1 }
+            key.push(if next == chars.len() || context[next] != 1 { "ς" } else { "σ" })
+        } else {
+            std.text.push_char(mut key, std.text.lower_char(ch))
+        }
+        if context[i] != 2 { preceded = context[i] == 1 }
+    }
+    key
+}
+
 // Match json.dumps(..., ensure_ascii=False), including spaces in arrays.
-priv fn add_mapping(mut result: Map<str,Mapping>, mut seen: Set<str>, row: Entry, record: u64, word: str, slot: u64, suffix: str) {
+priv fn add_mapping(mut result: Map<str,Mapping>, mut seen: Set<str>, row: Entry, record: u64, word: str, slot: u64, suffix: str, frequency: str) {
     // Deduplicate case-insensitively, but FSRS keys retain the original spelling.
-    if word.is_empty() || !seen.insert(std.text.lower(word)) { return }
+    let lower = practice_key(word)
+    if word.is_empty() || !seen.insert(lower.clone()) { return }
     let chord = characters(row.chord)
     chord.sort()
     let payload = "[${std.json.encode(word)}, ${std.json.encode(row.word)}, ${quoted_array(chord)}, $slot, $suffix]"
     let hash = std.enc.hex_32(std.crypto.sha256(payload))
-    result.insert(word.clone(), Mapping { base: row.word.clone(), hash, record, chord: row.chord.clone(), slot })
+    result.insert(word.clone(), Mapping { word: word.clone(), lower, frequency: frequency.clone(),
+        base: row.word.clone(), hash, record, chord: row.chord.clone(), slot })
 }
 
 priv fn repertoire(entries: [Entry], board: Layout) -> Map<str,Mapping> {
+    practice_mappings(entries, board.kind, board.rows)
+}
+
+priv fn practice_mappings(entries: [Entry], kind: str, rows: [Vec<str>]) -> Map<str,Mapping> {
     let lines = Vec.new<str>()
-    for line in board.rows { lines.push(quoted_array(line)) }
+    for line in rows { lines.push(quoted_array(line)) }
     let layout_text = std.text.join(lines, ", ")
-    let suffix = "${std.json.encode(board.kind)}, [$layout_text]"
+    let suffix = "${std.json.encode(kind)}, [$layout_text]"
     let result = Map.new<str,Mapping>()
     let seen = Set.new<str>()
+    let frequencies = Map.new<str,str>()
     // Primary mappings take precedence over every alt, regardless of CSV order.
     for index in 0..entries.len() {
         let row = entries[index]
-        if row.category != "contraction" && !row.chord.is_empty() {
-            add_mapping(mut result, mut seen, row, index+1, row.word, 0, suffix)
+        if row.category == "contraction" { continue }
+        let lower = practice_key(row.word)
+        if !frequencies.contains(lower) { frequencies.insert(lower, row.frequency.clone()) }
+        if !row.chord.is_empty() {
+            add_mapping(mut result, mut seen, row, index+1, row.word, 0, suffix, row.frequency)
         }
     }
     for index in 0..entries.len() {
         let row = entries[index]
         if row.category == "contraction" || row.chord.is_empty() { continue }
-        for i in 0..3 { add_mapping(mut result, mut seen, row, index+1, row.alts[i].trim(), i+1, suffix) }
+        for i in 0..3 {
+            let word = trim_form(row.alts[i])
+            let frequency = frequencies.lookup(practice_key(word)) ?? ""
+            add_mapping(mut result, mut seen, row, index+1, word, i+1, suffix, frequency)
+        }
     }
     result
 }
@@ -129,13 +184,13 @@ priv fn describe_mapping(mapping: Mapping) -> str {
 priv fn protection_error(changes: [str], before: Map<str,Mapping>, after: Map<str,Mapping>) -> str {
     // Only diagnostics may follow a case-insensitive match to a different spelling.
     let winners = Map.new<str,str>()
-    for name in after.keys_view() { winners.insert(std.text.lower(name), name.clone()) }
+    for name in after.keys_view() { winners.insert(practice_key(name), name.clone()) }
     let lines = Vec.new<str>()
     for word in changes {
         let .Some(prior) = before.lookup(word) else { continue }
         lines.push("Cannot preserve learned mapping '$word'")
         lines.push("  Current   ${describe_mapping(prior)}")
-        let name = winners.lookup(std.text.lower(word)) ?? word
+        let name = winners.lookup(practice_key(word)) ?? word
         if after.lookup(name) is .Some(current) {
             let spelling = if name == word { "" } else { "  '$name'" }
             lines.push("  Proposed  ${describe_mapping(current)}$spelling")
